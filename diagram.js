@@ -1300,7 +1300,7 @@ function decorate(el, opts = {}) {
 /* ---------------------------------------------------------------- giao diện */
 const css = document.createElement("style");
 css.textContent = `
-.dg-root{display:flex;flex-direction:column;height:100%;min-height:0;background:#fff;color:#1f2330;font-family:${FONT};font-size:14px;line-height:1.4;position:relative}
+.dg-root{isolation:isolate;display:flex;flex-direction:column;height:100%;min-height:0;background:#fff;color:#1f2330;font-family:${FONT};font-size:14px;line-height:1.4;position:relative}
 .dg-root *{box-sizing:border-box}
 .dg-root [hidden]{display:none!important}
 .dg-root button{font:inherit;color:inherit}
