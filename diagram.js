@@ -380,6 +380,7 @@ function mount(host, opts = {}) {
   let view = {x: 0, y: 0, z: 1}, sel = new Set(), tool = "select", toolArg = null, hover = null, editingId = null;
   let drag = null, guides = [], undo = [], redo = [], last = JSON.stringify(items), space = false, saveT = null, pending = null, destroyed = false;
   const pointers = new Map(); let lastTap = null;
+  let ro = !!opts.readOnly;                  // chế độ xem (chủ nhà 29/11): chỉ kéo / thu phóng, bấm "✎ Sửa" mới vẽ được
   let lineStyle = {...DEF_LINE}, penStyle = {col: "#1f2a44", lw: 4}, stickyCol = STICKY[0];
 
   host.innerHTML = "";
@@ -388,6 +389,7 @@ function mount(host, opts = {}) {
   <div class="dg-top">
     ${opts.onClose ? `<button type="button" class="dg-b dg-back" data-a="close" title="Xong, quay lại tài liệu (Esc khi không chọn gì)">${svgI("close")}<span>Xong</span></button>` : ""}
     ${opts.title != null ? `<input class="dg-title" maxlength="120" aria-label="Tên sơ đồ" title="Tên sơ đồ (bấm để đổi)">` : `<b class="dg-name">Sơ đồ</b>`}
+    ${opts.save ? `<button type="button" class="dg-b dg-mode" data-a="mode"></button>` : ""}
     <span class="dg-vsep"></span>
     <button type="button" class="dg-b" data-a="undo" title="Hoàn tác (Ctrl+Z)">${svgI("undo")}</button>
     <button type="button" class="dg-b" data-a="redo" title="Làm lại (Ctrl+Y)">${svgI("redo")}</button>
@@ -454,6 +456,14 @@ function mount(host, opts = {}) {
   function restore(s) { items = JSON.parse(s); last = s; sel = new Set([...sel].filter(id => get(id))); render(); emit(); syncTop(); }
   function doUndo() { if (editingId) finishEdit(); if (!undo.length) return; redo.push(last); restore(undo.pop()); }
   function doRedo() { if (!redo.length) return; undo.push(last); restore(redo.pop()); }
+  function setRO(v) {
+    if (v && editingId) finishEdit();
+    ro = !!v; root.classList.toggle("dg-ro", ro);
+    if (ro) { sel.clear(); hover = null; closePop(); closeMenu(); if (!lblIn.hidden) lblIn.blur(); if (tool !== "select") setTool("select"); flush(); }
+    const mb = q(".dg-mode"); if (mb) { mb.innerHTML = ro ? `${svgI("pen")}<span>Sửa</span>` : `${svgI("select")}<span>Xong sửa</span>`; mb.title = ro ? "Vào chế độ sửa sơ đồ" : "Xong, về chế độ xem (chỉ kéo / thu phóng)"; mb.classList.toggle("on", !ro); }
+    if (titleIn) titleIn.readOnly = ro;
+    render();
+  }
   function syncTop() { q('[data-a="undo"]').disabled = !undo.length; q('[data-a="redo"]').disabled = !redo.length; }
 
   /* ---------- vẽ ---------- */
@@ -920,6 +930,9 @@ function mount(host, opts = {}) {
       drag = {type: "pinch", d0: Math.hypot(p1.x - p2.x, p1.y - p2.y), z0: view.z, c0: {x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2}, v0: {...view}};
       return;
     }
+    if (ro) {                                                            // chế độ xem: chỉ kéo trang
+      svg.setPointerCapture(e.pointerId); drag = {type: "pan", sx: e.clientX, sy: e.clientY, v0: {...view}}; stage.classList.add("dg-panning"); return;
+    }
     if (e.pointerType !== "mouse" && tool === "select") {               // chạm đúp (điện thoại / iPad) = bấm đúp
       const id0 = itemUnder(e), now = Date.now();
       if (id0 && lastTap && lastTap.id === id0 && now - lastTap.t < 380 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
@@ -957,6 +970,7 @@ function mount(host, opts = {}) {
   svg.addEventListener("pointermove", e => {
     if (pointers.has(e.pointerId)) pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
     if (!drag) {
+      if (ro) return;
       const id0 = tool === "select" ? itemUnder(e) : null;
       svg.style.cursor = id0 && sel.size === 1 && sel.has(id0) && !editingId && inText(get(id0), toWorld(e)) ? "text" : "";
       const id = id0, it = id && get(id), nh = it && it.t !== "l" ? id : (e.target.closest && e.target.closest("[data-cn],[data-bridge]") ? hover : null);
@@ -1101,13 +1115,13 @@ function mount(host, opts = {}) {
     items.push(it); l.b = {id: it.id, sd}; sel = new Set([it.id]); render(); commit();
   }
   svg.addEventListener("dblclick", e => {
-    if (tool !== "select") return;
+    if (tool !== "select" || ro) return;
     const id = itemUnder(e), it = id && get(id); if (!it) return;
     if (it.t === "s") startEdit(id, null, {x: e.clientX, y: e.clientY});
     else if (it.t === "l") editLabel(id);
   });
   svg.addEventListener("contextmenu", e => {
-    e.preventDefault(); closePop();
+    e.preventDefault(); closePop(); if (ro) return;
     const id = itemUnder(e); if (id && !sel.has(id)) { sel = new Set([id]); render(); }
     const s = stage.getBoundingClientRect(), w = toWorld(e), L = selList(), one = L.length === 1 ? L[0] : null;
     const rows = [];
@@ -1154,6 +1168,7 @@ function mount(host, opts = {}) {
     else if (a === "zin") zoomAt(view.z * 1.25); else if (a === "zout") zoomAt(view.z / 1.25); else if (a === "z100") zoomAt(1); else if (a === "fit") fitTo(items);
     else if (a === "png") downloadPng(items, titleIn ? titleIn.value : "so-do");
     else if (a === "close") close();
+    else if (a === "mode") setRO(!ro);
     else if (a === "help") help();
   });
   function help() {
@@ -1184,6 +1199,8 @@ function mount(host, opts = {}) {
     const tg = e.target; if (tg && (tg.closest && !root.contains(tg) && tg !== document.body)) return;
     if (tg && (tg.tagName === "INPUT" || tg.tagName === "TEXTAREA" || tg.isContentEditable)) return;
     const k = e.key, mod = e.ctrlKey || e.metaKey, L = selList();
+    if (ro) { if (mod && (k === "=" || k === "+")) { e.preventDefault(); zoomAt(view.z * 1.25); } else if (mod && k === "-") { e.preventDefault(); zoomAt(view.z / 1.25); }
+      else if (mod && k === "0") { e.preventDefault(); zoomAt(1); } else if (k === "!" && e.shiftKey) fitTo(items); return; }
     if (k === " ") { space = true; stage.classList.add("dg-handc"); e.preventDefault(); return; }
     if (mod) {
       const kl = k.toLowerCase();
@@ -1222,7 +1239,7 @@ function mount(host, opts = {}) {
   }
   function onKeyUp(e) { if (e.key === " ") { space = false; stage.classList.toggle("dg-handc", tool === "hand"); } }
   function onPaste(e) {
-    if (active !== api || destroyed || !root.isConnected) return;
+    if (active !== api || destroyed || !root.isConnected || ro) return;
     const tg = e.target; if (tg && (tg.tagName === "INPUT" || tg.tagName === "TEXTAREA" || tg.isContentEditable)) return;
     if (tg && tg.closest && !root.contains(tg) && tg !== document.body) return;
     const txt = (e.clipboardData && e.clipboardData.getData("text/plain")) || "";
@@ -1235,17 +1252,17 @@ function mount(host, opts = {}) {
   document.addEventListener("keyup", onKeyUp);
   document.addEventListener("paste", onPaste);
   root.addEventListener("pointerdown", () => { active = api; }, true);
-  const ro = new ResizeObserver(() => { applyView(); placeCtx(); }); ro.observe(stage);
+  const rsz = new ResizeObserver(() => { applyView(); placeCtx(); }); rsz.observe(stage);
 
   function close() { if (editingId) finishEdit(); flush(); opts.onClose && opts.onClose(); }
   function destroy() {
     if (editingId) finishEdit();
-    destroyed = true; ro.disconnect();
+    destroyed = true; rsz.disconnect();
     document.removeEventListener("keydown", onKey); document.removeEventListener("keyup", onKeyUp); document.removeEventListener("paste", onPaste);
     if (active === api) active = null; host.innerHTML = "";
   }
   const api = {destroy, flush: () => { if (editingId) finishEdit(); return flush(); }, data: () => ({v: 1, items: clone(items)}), hasPending: () => !!pending};
-  active = api; syncTop(); setTool("select");
+  active = api; syncTop(); setTool("select"); setRO(ro);
   requestAnimationFrame(() => { fitTo(items); stage.focus({preventScroll: true}); });
   if (opts.data && opts.data.bad) status("Khối sơ đồ hỏng, đang mở sơ đồ trống");
   return api;
@@ -1260,18 +1277,23 @@ function openFull(opts) {
   return ed;
 }
 
-/* trong trang xem tài liệu: khối ```vmdiagram → hình xem trước, bấm để vẽ toàn màn hình */
+/* trong trang xem tài liệu: khối ```vmdiagram → hình xem trước, bấm để xem toàn màn hình, nút ✎ Sửa sơ đồ để vẽ */
 function decorate(el, opts = {}) {
   el.querySelectorAll("pre > code.language-vmdiagram").forEach((code, k) => {
     const data = parse(code.textContent), pre = code.parentElement;
     const card = document.createElement("div"); card.className = "dgv" + (opts.interactive ? " can" : "");
     const s = data.items.length ? svgString(clone(data.items), 30).svg : "";
-    card.innerHTML = `<div class="dgv-body">${s || '<div class="dgv-empty">Sơ đồ trống — bấm để vẽ</div>'}</div>
+    card.innerHTML = `<div class="dgv-body">${s || '<div class="dgv-empty">Sơ đồ trống — bấm ✎ Sửa sơ đồ để vẽ</div>'}</div>
       <div class="dgv-bar"><span>◇ Sơ đồ${data.bad ? " (khối hỏng)" : ""}</span>${opts.interactive ? '<button type="button" class="dgv-edit">✎ Sửa sơ đồ</button>' : ""}<button type="button" class="dgv-png" title="Tải PNG">⤓ PNG</button></div>`;
     const svgEl = card.querySelector(".dgv-body svg"); if (svgEl) { svgEl.removeAttribute("width"); svgEl.removeAttribute("height"); }
     pre.replaceWith(card);
     card.querySelector(".dgv-png").onclick = e => { e.stopPropagation(); downloadPng(data.items, opts.title || "so-do"); };
-    if (opts.interactive) card.onclick = () => openFull({data, save: d => opts.save(k, d), onClosed: opts.onClosed});
+    // bấm vào hình = xem toàn màn hình (chỉ kéo / thu phóng); nút ✎ Sửa sơ đồ (hoặc nút Sửa trong khung xem) mới vẽ được — chủ nhà 29/11
+    if (opts.interactive) {
+      const open = readOnly => openFull({data, readOnly, save: d => opts.save(k, d), onClosed: opts.onClosed});
+      card.onclick = () => open(true);
+      card.querySelector(".dgv-edit").onclick = e => { e.stopPropagation(); open(false); };
+    }
   });
 }
 
@@ -1285,6 +1307,9 @@ css.textContent = `
 .dg-top{display:flex;align-items:center;gap:4px;padding:6px 10px;border-bottom:1px solid #e6e7ec;background:#fff;flex-wrap:wrap;position:relative;z-index:6}
 .dg-b{display:inline-flex;align-items:center;gap:6px;border:0;background:none;border-radius:8px;padding:6px 8px;cursor:pointer;min-height:34px}
 .dg-b:hover:not(:disabled){background:#f1f1f5}.dg-b:disabled{opacity:.35;cursor:default}
+.dg-ro .dg-tools,.dg-ro .dg-ctx,.dg-ro [data-a=undo],.dg-ro [data-a=redo],.dg-ro .dg-empty,.dg-ro [data-a=help],.dg-ro .dg-status{display:none!important}
+.dg-ro .dg-svg{cursor:grab}.dg-ro .dg-title{pointer-events:none}
+.dg-mode{font-weight:600;background:#5b2bd1;color:#fff!important}.dg-mode:hover{background:#4a20b5!important}.dg-mode.on{background:#f1effd;color:#5b2bd1!important}.dg-mode.on:hover{background:#e6e0fc!important}
 .dg-back{font-weight:600;background:#f1effd;color:#5b2bd1}.dg-back:hover{background:#e6e0fc!important}
 .ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .dg-title{border:1px solid transparent;border-radius:8px;padding:6px 8px;font:600 15px ${FONT};color:#1f2330;background:none;min-width:120px;width:min(360px,40vw)}

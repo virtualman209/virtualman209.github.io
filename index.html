@@ -434,7 +434,7 @@ function openDiagramFile() {
   const path = cur.path, b = VMDiagram.blocks(cur.text)[0];
   $("#viewScroll").classList.add("hidden"); $("#editBtn").classList.add("hidden"); $("#progress").classList.add("hidden");
   $("#dgHost").classList.remove("hidden");
-  dgEd = VMDiagram.mount($("#dgHost"), {data: VMDiagram.parse(b ? b.json : "{}"), title: titleOf(cur.text, path), saveDelay: 4000,
+  dgEd = VMDiagram.mount($("#dgHost"), {data: VMDiagram.parse(b ? b.json : "{}"), readOnly: true, title: titleOf(cur.text, path), saveDelay: 4000,
     save: canWrite ? data => saveDiagram(path, 0, data) : null, saveTitle: canWrite ? t => saveDiagram(path, 0, null, t).then(drawNav) : null});
 }
 function leaveDiagram() {

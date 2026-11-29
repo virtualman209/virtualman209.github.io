@@ -29,17 +29,18 @@ function decorate(el) {
     const p = node.closest("p"), host = p && p.textContent.trim() === node.textContent.trim() ? p : node;
     const w = document.createElement("div"); w.className = "vr"; w.dataset.board = board;
     w.innerHTML = `<div class="vr-bar"><span class="vr-ic">▦</span><b></b><span class="vr-st">Đang mở bảng trên mini PC…</span>
-      <button type="button" class="vr-full" title="Toàn màn hình">⤢</button><a class="vr-open" target="_blank" rel="noopener" title="Mở trong VM Ref">↗</a></div>
-      <div class="vr-body"><div class="vr-fb"><em>Chưa có ảnh chụp của bảng này trên máy</em></div><iframe allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer" title="Bảng VM Ref"></iframe>
-      <button type="button" class="vr-cover"><span>Bấm để sửa bảng</span></button></div>`;
+      <button type="button" class="vr-mode" title="Vào chế độ sửa bảng" hidden>✎ Sửa</button><button type="button" class="vr-full" title="Toàn màn hình">⤢</button><a class="vr-open" target="_blank" rel="noopener" title="Mở trong VM Ref">↗</a></div>
+      <div class="vr-body"><div class="vr-fb"><em>Chưa có ảnh chụp của bảng này trên máy</em></div><iframe allow="clipboard-read; clipboard-write; fullscreen" referrerpolicy="no-referrer" title="Bảng VM Ref"></iframe></div>`;
     w.querySelector("b").textContent = name;
     const fb = w.querySelector(".vr-fb"); host.replaceWith(w);
     snapUrl(board).then(u => { if (u) { const im = new Image(); im.src = u; im.alt = name; fb.replaceChildren(im); } });
     const fr = w.querySelector("iframe"), url = base() + "/?embed=" + encodeURIComponent(board);
     w.querySelector(".vr-open").href = base() + "/?board=" + encodeURIComponent(board);
-    w.querySelector(".vr-cover").onclick = () => w.classList.add("act");
+    // mặc định CHỈ XEM (kéo / thu phóng); bấm ✎ Sửa mới sửa được bảng (chủ nhà 29/11, cần VM Ref ≥ 1.15.0)
+    const mb = w.querySelector(".vr-mode");
+    mb.onclick = () => setMode(w, !w.classList.contains("edit"));
     w.querySelector(".vr-full").onclick = () => {
-      w.classList.toggle("full"); w.classList.add("act"); document.body.classList.toggle("vr-lock", w.classList.contains("full"));
+      w.classList.toggle("full"); document.body.classList.toggle("vr-lock", w.classList.contains("full"));
     };
     const st = w.querySelector(".vr-st");
     const timer = setTimeout(() => { if (!w.classList.contains("live")) { st.textContent = "Chưa tới được mini PC — đang xem ảnh chụp lần cuối trên máy này"; w.classList.add("off"); } }, 15000);
@@ -48,10 +49,13 @@ function decorate(el) {
   });
 }
 addEventListener("keydown", e => { if (e.key === "Escape") { const f = document.querySelector(".vr.full"); if (f) { f.classList.remove("full"); document.body.classList.remove("vr-lock"); } } });
-// bấm ra ngoài khung đang sửa = đóng khung (hiện lại lớp "Bấm để sửa", cuộn trang được)
-addEventListener("pointerdown", e => {
-  document.querySelectorAll(".vr.act:not(.full)").forEach(w => { if (!w.contains(e.target)) w.classList.remove("act"); });
-}, true);
+function setMode(w, edit) {
+  w.classList.toggle("edit", edit);
+  const mb = w.querySelector(".vr-mode"), st = w.querySelector(".vr-st"), fr = w.querySelector("iframe");
+  mb.textContent = edit ? "✓ Xong sửa" : "✎ Sửa"; mb.title = edit ? "Xong, về chế độ chỉ xem" : "Vào chế độ sửa bảng";
+  if (w.classList.contains("live")) st.textContent = edit ? "Đang sửa trực tiếp trên VM Ref" : "Chỉ xem — kéo / thu phóng được";
+  try { fr.contentWindow.postMessage({vmrefcmd: "mode", edit}, origin()); } catch {}
+}
 
 addEventListener("message", e => {
   if (e.origin !== origin()) return;
@@ -59,7 +63,8 @@ addEventListener("message", e => {
   if (m.vmref === "pick" && pickRes) { const r = pickRes; pickRes = null; closePick(); r({board: m.board, name: m.name}); return; }
   const f = frames.get(e.source); if (!f) return;
   if (m.vmref === "ready") {
-    clearTimeout(f.timer); f.w.classList.add("live"); f.w.classList.remove("off"); f.st.textContent = "Đang sửa trực tiếp trên VM Ref";
+    clearTimeout(f.timer); f.w.classList.add("live"); f.w.classList.remove("off"); f.w.querySelector(".vr-mode").hidden = false;
+    setMode(f.w, f.w.classList.contains("edit"));
     if (m.name) f.w.querySelector("b").textContent = m.name;
   } else if (m.vmref === "missing") {
     clearTimeout(f.timer); f.w.classList.add("off"); f.st.textContent = "Bảng này không còn trên VM Ref — đang xem ảnh chụp lần cuối";
@@ -104,9 +109,9 @@ css.textContent = `
 .vr-fb em{color:#999;font-size:13px}
 .vr iframe{position:absolute;inset:0;width:100%;height:100%;border:0;visibility:hidden;background:#1b1b1d}
 .vr.live iframe{visibility:visible}.vr.live .vr-fb{display:none}
-.vr-cover{position:absolute;inset:0;border:0;background:transparent;cursor:pointer;display:none;align-items:flex-end;justify-content:center;padding-bottom:12px}
-.vr.live:not(.act) .vr-cover{display:flex}
-.vr-cover span{background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:6px 12px;border-radius:999px;opacity:.85}
+.vr-bar .vr-mode{font-size:13px;font-weight:600;background:#5b2bd1;color:#fff;border-color:#5b2bd1}
+.vr.edit .vr-bar .vr-mode{background:transparent;color:inherit;border-color:var(--line,#ccc)}
+.vr.edit{outline:2px solid #5b2bd1;outline-offset:-1px}
 .vr.full{position:fixed;inset:0;z-index:2000;margin:0;border-radius:0;display:flex;flex-direction:column}
 .vr.full .vr-body{flex:1;height:auto;resize:none}
 body.vr-lock{overflow:hidden}
