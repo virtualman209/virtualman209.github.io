@@ -93,6 +93,12 @@ article a{color:var(--accent)}
 article code{font-family:var(--mono);font-size:13px;background:var(--bg);padding:1px 5px;border-radius:4px}
 article pre{background:var(--bg);border:1px solid var(--line);padding:12px 14px;border-radius:8px;overflow:auto}
 article pre code{background:none;padding:0}
+.codebox{position:relative}
+.codebox pre{padding-top:34px}
+.copybtn{position:absolute;top:6px;right:6px;display:inline-flex;align-items:center;gap:5px;font:500 12px/1 inherit;font-family:inherit;padding:5px 9px;border-radius:6px;border:1px solid var(--line);background:var(--panel);color:var(--muted);cursor:pointer;z-index:1}
+.copybtn:hover{color:var(--text)}
+.copybtn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.copybtn.ok{color:var(--ok);border-color:var(--ok)}
 article blockquote{margin:12px 0;padding:6px 16px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0}
 article table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;display:block;overflow-x:auto}
 article th,article td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
@@ -343,6 +349,30 @@ function resolve(base, href) {
   for (const p of href.split("/")) { if (p === "..") parts.pop(); else if (p && p !== ".") parts.push(p); }
   return parts.join("/");
 }
+/* khối mã: nút Sao chép ở góc phải trên (2026-11-30, giống Claude) */
+const ICON_COPY = '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+const ICON_OK = '<svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>';
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch {}
+  const ta = document.createElement("textarea"); ta.value = t; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+  document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+  let ok = false; try { ok = document.execCommand("copy"); } catch {} ta.remove(); return ok;
+}
+function addCopyButtons(el) {
+  el.querySelectorAll("pre").forEach(pre => {
+    if (pre.parentElement.classList.contains("codebox") || pre.closest(".dgv, .dg-root")) return;
+    const box = document.createElement("div"); box.className = "codebox"; pre.replaceWith(box); box.appendChild(pre);
+    const b = document.createElement("button"); b.type = "button"; b.className = "copybtn"; b.title = "Sao chép vào bộ nhớ tạm";
+    b.innerHTML = ICON_COPY + "<span>Sao chép</span>"; box.appendChild(b);
+    b.onclick = async e => {
+      e.stopPropagation();
+      const ok = await copyText((pre.querySelector("code") || pre).innerText.replace(/\n$/, ""));
+      b.classList.toggle("ok", ok); b.innerHTML = (ok ? ICON_OK : ICON_COPY) + `<span>${ok ? "Đã chép" : "Không chép được"}</span>`;
+      clearTimeout(b._t); b._t = setTimeout(() => { b.classList.remove("ok"); b.innerHTML = ICON_COPY + "<span>Sao chép</span>"; }, 1600);
+    };
+  });
+}
+
 function render(el, text, path, interactive) {
   el.innerHTML = marked.parse(text, {gfm: true});
   const boxes = el.querySelectorAll('li > input[type="checkbox"], li > p > input[type="checkbox"]');
@@ -372,7 +402,8 @@ function render(el, text, path, interactive) {
   if (window.VMDiagram) VMDiagram.decorate(el, {interactive: interactive && canWrite, title: titleOf(text, path),   // khối ```vmdiagram → sơ đồ, bấm để vẽ
     save: (k, data) => saveDiagram(path, k, data), onClosed: () => window.rerenderDoc && window.rerenderDoc()});
   if (interactive && window.VMRef) VMRef.decorate(el);                                  // ảnh "vmref:<mã>" → bảng VM Ref sửa trực tiếp
-  VMBoard.decorate(el, {path, text, lines, interactive});                               // hạn 📅 và #doing hiện thành nhãn
+  VMBoard.decorate(el, {path, text, lines, interactive});
+  addCopyButtons(el);                                                                  // khối mã có nút Sao chép (như Claude)                               // hạn 📅 và #doing hiện thành nhãn
   if (interactive) {
     const total = boxes.length, done = [...boxes].filter(b => b.checked).length;
     $("#progress").classList.toggle("hidden", !total);
