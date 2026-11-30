@@ -400,7 +400,7 @@ function render(el, text, path, interactive) {
       .catch(() => { const m = document.createElement("em"); m.textContent = `[không tải được ảnh ${full}]`; img.replaceWith(m); });
   });
   if (window.VMDiagram) VMDiagram.decorate(el, {interactive: interactive && canWrite, title: titleOf(text, path),   // khối ```vmdiagram → sơ đồ, bấm để vẽ
-    save: (k, data) => saveDiagram(path, k, data), onClosed: () => window.rerenderDoc && window.rerenderDoc()});
+    save: (k, data, base) => saveDiagram(path, k, data, null, base), onClosed: () => window.rerenderDoc && window.rerenderDoc()});
   if (interactive && window.VMRef) VMRef.decorate(el);                                  // ảnh "vmref:<mã>" → bảng VM Ref sửa trực tiếp
   VMBoard.decorate(el, {path, text, lines, interactive});
   addCopyButtons(el);                                                                  // khối mã có nút Sao chép (như Claude)                               // hạn 📅 và #doing hiện thành nhãn
@@ -446,13 +446,27 @@ function go(path, highlight) {
 /* ---------------- sơ đồ kiểu Canva (diagram.js): file sơ đồ mở ra là vẽ luôn; khối sơ đồ trong tài liệu bấm vào để vẽ ----------------
    Mỗi lần lưu là một commit, nên sơ đồ gom thay đổi lại 4 giây mới lưu (rời sơ đồ / bấm Xong thì lưu ngay). */
 let dgEd = null;
-function saveDiagram(path, k, data, title) {               // chỉ thay đúng khối sơ đồ thứ k (và tên nếu có) trong bản mới nhất trên máy
-  const job = saving.then(async () => {
+function mergeLatest(text, k, data, base) {              // bản trên máy + bản mới nhất trong file (vd VM-TickTick vừa ghi việc vào hình) → ghép 3 bên
+  if (!data || !base) return data;
+  const b = VMDiagram.blocks(text)[k]; if (!b) return data;
+  try { return {v: 1, items: VMDiagram.merge3(JSON.parse(base), data.items, VMDiagram.parse(b.json).items)}; } catch { return data; }
+}
+function saveDiagram(path, k, data, title, base) {         // chỉ thay đúng khối sơ đồ thứ k (và tên nếu có) trong bản mới nhất
+  const once = async () => {
     const d = docs[path]; if (!d) throw new Error("Không thấy file " + path);
-    let text = VMDiagram.replaceBlock(d.text, k, data); if (title != null) text = VMDiagram.setTitle(text, title);
-    if (text === d.text) return;
+    const out = mergeLatest(d.text, k, data, base);
+    let text = VMDiagram.replaceBlock(d.text, k, out); if (title != null) text = VMDiagram.setTitle(text, title);
+    if (text === d.text) return out;
     d.sha = await commit(path, text, d.sha, title != null ? `Đổi tên sơ đồ: ${VMDiagram.titleOf(text)}` : `Sửa sơ đồ ${path} từ web`);
     d.text = text; d.title = titleOf(text, path);
+    return out;
+  };
+  const job = saving.then(async () => {
+    try { return await once(); }
+    catch (e) {                                            // file vừa đổi trên GitHub (vd VM-TickTick ghi việc): tải bản mới, ghép lại, lưu lần nữa
+      if (e.status !== 409 && e.status !== 422) throw e;
+      await loadAll(); return await once();
+    }
   });
   saving = job.catch(() => {});
   return job.catch(async e => {
@@ -466,7 +480,7 @@ function openDiagramFile() {
   $("#viewScroll").classList.add("hidden"); $("#editBtn").classList.add("hidden"); $("#progress").classList.add("hidden");
   $("#dgHost").classList.remove("hidden");
   dgEd = VMDiagram.mount($("#dgHost"), {data: VMDiagram.parse(b ? b.json : "{}"), readOnly: true, title: titleOf(cur.text, path), saveDelay: 4000,
-    save: canWrite ? data => saveDiagram(path, 0, data) : null, saveTitle: canWrite ? t => saveDiagram(path, 0, null, t).then(drawNav) : null});
+    save: canWrite ? (data, base) => saveDiagram(path, 0, data, null, base) : null, saveTitle: canWrite ? t => saveDiagram(path, 0, null, t).then(drawNav) : null});
 }
 function leaveDiagram() {
   if (!dgEd) return;
