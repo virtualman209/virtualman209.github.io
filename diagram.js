@@ -5,7 +5,8 @@
    Dữ liệu: {v:1, items:[…]} theo thứ tự lớp (dưới → trên):
      hình  {id, t:"s", shp: rect|round|pill|ellipse|diamond|triangle|hexagon|para|sticky|text, x, y, w, h (góc trên trái),
             txt, fill, stroke, sw (độ dày viền), dash, tc (màu chữ), fs (cỡ chữ), b, it (đậm / nghiêng), al l|c|r, aw (chữ tự rộng), lk (khoá),
-            tk [{id, t, d}] danh sách việc trong hình (d = 1 xong), tt = 1 đồng bộ với TickTick: hình = việc cha, tk = việc con (VM-TickTick, 30/11)}
+            tk [{id, t, d}] danh sách việc trong hình (d = 1 xong), tt = 1 đồng bộ với TickTick: hình = việc cha, tk = việc con (VM-TickTick, 30/11),
+            ck = 1 chính hình là một việc (ô tick trước chữ), cd = 1 việc đó đã xong; đang gõ chữ trong hình việc, Enter = thêm hình việc mới bên dưới + mũi tên}
      đường {id, t:"l", a, b = {id, sd: t|r|b|l} (gắn vào cạnh một hình) hoặc {x, y} (đầu tự do),
             rt elbow|straight|curve, col, lw, dash, s / e = đầu / cuối: 0 không, 1 mũi tên đặc, 2 mũi tên nét, 3 chấm tròn, lbl, lfs, lk}
      nét vẽ tay {id, t:"d", pts:[[x,y]…], col, lw, lk}
@@ -86,11 +87,19 @@ function tkLayout(it, maxW) {               // danh sách việc trong hình (ch
   for (const t of it.tk) { const lines = wrap(t.t || " ", Math.max(8, maxW - ind), font), h = Math.max(1, lines.length) * lh; rows.push({t, lines, y, h}); y += h + gap; }
   return {fs, lh, cb, ind, font, rows, h: y - gap};
 }
+const ckSize = it => ({cb: Math.round(it.fs * .9), ex: Math.round(it.fs * .9) + Math.round(it.fs * .45)});   // ô tick của hình việc: cỡ, phần chừa bên trái chữ
 function layout(it) {
-  const I = inset(it), font = fontOf(it.fs, it.b, it.it), maxW = Math.max(8, it.w - I.l - I.r);
+  const I = inset(it), font = fontOf(it.fs, it.b, it.it), CK = it.ck && it.shp !== "text" ? ckSize(it) : null, maxW = Math.max(8, it.w - I.l - I.r - (CK ? CK.ex : 0));
   const lines = (it.txt || "") ? wrap(it.txt, maxW, font) : [], lh = it.fs * LH, textH = lines.length * lh;
-  const K = tkLayout(it, maxW), gap = K && lines.length ? it.fs * .55 : 0;
-  return {I, font, lines, lh, textH, K, gap, contentH: textH + gap + (K ? K.h : 0)};
+  const K = tkLayout(it, it.w - I.l - I.r), tH = CK ? Math.max(textH, lh) : textH, gap = K && (lines.length || CK) ? it.fs * .55 : 0;
+  return {I, font, lines, lh, textH: tH, K, gap, contentH: tH + gap + (K ? K.h : 0), CK, maxW};
+}
+function ckRect(it, L) {                    // ô tick của hình việc (toạ độ trong hình)
+  L = L || layout(it); if (!L.CK) return null;
+  const x0 = L.I.l + L.CK.ex, x1 = it.w - L.I.r, top = ctop(it, L);
+  const wMax = L.lines.length ? Math.min(x1 - x0, Math.max(...L.lines.map(t => measure(t, L.font)))) : 0;
+  const tx = it.al === "l" ? x0 : it.al === "r" ? x1 - wMax : (x0 + x1) / 2 - wMax / 2;
+  return {x: tx - L.CK.ex, y: top + L.lh / 2 - L.CK.cb / 2, s: L.CK.cb};
 }
 const ctop = (it, L) => L.I.t + (it.h - L.I.t - L.I.b - L.contentH) / 2;   // đỉnh khối chữ + danh sách việc (toạ độ trong hình)
 function fit(it) {                         // chữ dài thì hình tự cao lên (như Canva); hộp chữ cao đúng bằng chữ
@@ -233,10 +242,15 @@ function shapeSVG(it, hideText) {
     }
   }
   if (it.tt && it.shp !== "text") s += `<g transform="translate(${r1(it.w - 24)},6)" pointer-events="none"><title>Đồng bộ với TickTick</title><circle cx="9" cy="9" r="9" fill="#4772fa"/><path d="M5 9.3l2.6 2.6 5-5.2" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+  if (L.CK) {
+    const R = ckRect(it, L), chk = it.fill && it.fill !== "none" ? it.fill : "#fff";
+    s += `<rect x="${r1(R.x)}" y="${r1(R.y)}" width="${R.s}" height="${R.s}" rx="${r1(R.s * .2)}" fill="${it.cd ? it.tc : "none"}" stroke="${it.tc}" stroke-width="${r1(Math.max(1.5, it.fs * .1))}" pointer-events="none"/>`;
+    if (it.cd) s += `<path d="M${r1(R.x + R.s * .24)},${r1(R.y + R.s * .52)}l${r1(R.s * .18)},${r1(R.s * .2)}l${r1(R.s * .34)},${r1(-R.s * .4)}" fill="none" stroke="${chk}" stroke-width="${r1(R.s * .14)}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`;
+  }
   if (!hideText && L.lines.length) {
-    const I = L.I, x0 = I.l, x1 = it.w - I.r, top = ctop(it, L);
+    const I = L.I, x0 = I.l + (L.CK ? L.CK.ex : 0), x1 = it.w - I.r, top = ctop(it, L);
     const ax = it.al === "l" ? x0 : it.al === "r" ? x1 : (x0 + x1) / 2, anc = it.al === "l" ? "start" : it.al === "r" ? "end" : "middle";
-    s += `<text font-family='${FONT}' font-size="${it.fs}" font-weight="${it.b ? 700 : 400}"${it.it ? ' font-style="italic"' : ""} fill="${it.tc}" text-anchor="${anc}" pointer-events="none">`;
+    s += `<text font-family='${FONT}' font-size="${it.fs}" font-weight="${it.b ? 700 : 400}"${it.it ? ' font-style="italic"' : ""} fill="${it.tc}" text-anchor="${anc}"${L.CK && it.cd ? ' opacity=".55" text-decoration="line-through"' : ""} pointer-events="none">`;
     L.lines.forEach((t, i) => { s += `<tspan x="${r1(ax)}" y="${r1(top + i * L.lh + L.lh / 2 + it.fs * .36)}">${esc(t) || " "}</tspan>`; });
     s += "</text>";
   }
@@ -400,6 +414,7 @@ function newFileText(title, withTemplate) {
 
 /* ---------------------------------------------------------------- biểu tượng */
 const IC = {
+  ckbox: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12.5l3 3 5-6"/>',
   tasks: '<rect x="3" y="4" width="6" height="6" rx="1.5"/><path d="M4.5 7l1.2 1.2L8 6M12 7h9M3 14h6v6H3zM12 17h9"/>',
   select: '<path d="M5 3l14 8-6 1.6L10 19z"/>',
   shape: '<rect x="3" y="11" width="9" height="9" rx="1"/><circle cx="16" cy="8" r="5"/>',
@@ -561,6 +576,12 @@ function mount(host, opts = {}) {
     for (const r of tkRows(it)) if (w.y >= r.y0 - 3 && w.y <= r.y1 + 3 && w.x >= r.x0 - 6 && w.x <= (boxOnly ? r.cbx : r.x1)) return r.id;
     return null;
   }
+  function ckAt(it, w) {                    // bấm vào ô tick của hình việc
+    if (!it || it.t !== "s" || !it.ck) return false;
+    const R = ckRect(it); if (!R) return false; const x = w.x - it.x, y = w.y - it.y, m = 6;
+    return x >= R.x - m && x <= R.x + R.s + m && y >= R.y - m && y <= R.y + R.s + m;
+  }
+  function toggleCk(it) { if (it.cd) delete it.cd; else it.cd = 1; render(); commit(); }
   function toggleTk(it, tid) { const t = (it.tk || []).find(x => x.id === tid); if (!t) return; if (t.d) delete t.d; else t.d = 1; render(); commit(); if (!pop.hidden && pop.dataset.tk === it.id) tasksPop(it.id); }
   function renderUI() {
     const z = hs(), M = map(); let s = "";
@@ -584,7 +605,7 @@ function mount(host, opts = {}) {
           s += `<rect x="${b.x0}" y="${b.y0}" width="${b.x1 - b.x0}" height="${b.y1 - b.y0}" fill="none" stroke="${SEL}" stroke-width="${2 * z}" pointer-events="none"/>`;
           if (one && !one.lk && !editingId && (one.t === "s" || one.t === "d")) s += handles(one, b, z);
           if (one && one.t === "s" && !one.lk && !editingId && !drag && !(one.txt || "").trim()) {   // hình trống: dấu nháy nhấp nháy ở chỗ gõ chữ
-            const I = inset(one), cx = one.shp === "text" ? one.x + 2 : one.x + I.l + (one.w - I.l - I.r) / 2, cy = one.y + I.t + (one.h - I.t - I.b) / 2, hh = one.fs * .62;
+            const I = inset(one), cx = one.shp === "text" ? one.x + 2 : one.x + I.l + (one.w - I.l - I.r) / 2 + (one.ck ? ckSize(one).ex / 2 : 0), cy = one.y + I.t + (one.h - I.t - I.b) / 2, hh = one.fs * .62;
             s += `<line class="dg-caret" x1="${cx}" y1="${cy - hh}" x2="${cx}" y2="${cy + hh}" stroke="${SEL}" stroke-width="${Math.max(1.5, 2 * z)}" pointer-events="none"/>`;
           }
         }
@@ -634,7 +655,7 @@ function mount(host, opts = {}) {
   function placeCtx() {
     const L = selList();
     if (!L.length || (drag && drag.moved) || (drag && drag.type === "pen")) { ctxBar.hidden = true; ctxKey = ""; return; }
-    const key = L.map(i => i.id).join(",") + "|" + JSON.stringify(L.map(i => [i.fill, i.stroke, i.sw, i.dash, i.tc, i.fs, i.b, i.it, i.al, i.col, i.lw, i.rt, i.s, i.e, i.lk, i.shp, i.tk && i.tk.length, i.tk && i.tk.filter(x => x.d).length, i.tt]));
+    const key = L.map(i => i.id).join(",") + "|" + JSON.stringify(L.map(i => [i.fill, i.stroke, i.sw, i.dash, i.tc, i.fs, i.b, i.it, i.al, i.col, i.lw, i.rt, i.s, i.e, i.lk, i.shp, i.tk && i.tk.length, i.tk && i.tk.filter(x => x.d).length, i.tt, i.ck]));
     if (key !== ctxKey) { ctxKey = key; buildCtx(L); }
     ctxBar.hidden = false;
     const b = union(L, map()); if (!b) return;
@@ -662,6 +683,7 @@ function mount(host, opts = {}) {
         h += B("tc", `<span class="dg-A" style="border-color:${f.tc}">A</span>`, "Màu chữ");
         h += B("b", "<b>B</b>", "Chữ đậm (Ctrl+B)", S.every(i => i.b) ? "on" : "") + B("i", "<i>I</i>", "Chữ nghiêng (Ctrl+I)", S.every(i => i.it) ? "on" : "");
         h += B("al", svgI(f.al === "l" ? "alL" : f.al === "r" ? "alR" : "alC"), "Căn chữ: trái / giữa / phải");
+        if (solid.length) h += B("ck", svgI("ckbox"), "Biến hình thành một việc có ô tick (Enter khi gõ chữ = thêm việc mới bên dưới)", solid.every(i => i.ck) ? "on" : "");
         if (S.length === 1 && f.shp !== "text") { const n = (f.tk || []).length, dn = (f.tk || []).filter(x => x.d).length;
           h += B("tasks", svgI("tasks") + `<span>${n ? `${dn}/${n}` : "Việc"}</span>` + (f.tt ? '<i class="dg-ttdot" title="Đồng bộ với TickTick"></i>' : ""), "Danh sách việc trong hình (đồng bộ TickTick được)", n || f.tt ? "on" : ""); }
         h += '<span class="dg-csep"></span>';
@@ -701,6 +723,7 @@ function mount(host, opts = {}) {
     if (c === "al") { const nx = {l: "c", c: "r", r: "l"}[S[0].al || "c"]; apply(it => { if (it.t === "s") it.al = nx; }); return; }
     if (c === "dup") return dupSel();
     if (c === "tasks") return tasksPop(S[0].id);
+    if (c === "ck") { const v = !S.filter(i => i.shp !== "text").every(i => i.ck); apply(it => { if (it.t === "s" && it.shp !== "text") { if (v) it.ck = 1; else { delete it.ck; delete it.cd; } } }); return; }
     if (c === "del") return delSel();
     if (c === "lock") return lockSel();
     if (c === "lbl") { const l = L.find(i => i.t === "l"); if (l) editLabel(l.id); return; }
@@ -874,7 +897,8 @@ function mount(host, opts = {}) {
   /* bấm nút + cạnh hình (như Canva): thêm hình giống hệt theo hướng đó và tự nối; chỗ đó có hình rồi thì dịch sang bên */
   function quickAdd(id, sd) {
     const src = get(id); if (!src) return;
-    const v = DIRV[sd], nw = {...clone(src), id: uid(), txt: "", lk: 0};
+    const v = DIRV[sd], nw = {...clone(src), id: uid(), txt: "", lk: 0}; delete nw.tk; delete nw.cd;
+    if (src.tk && nw.shp !== "text") nw.h = (SIZE[nw.shp] || SIZE.round)[1];
     if (nw.shp === "text") { nw.w = Math.max(nw.w, 160); }
     const gap = v.y ? 110 : 90, M = map();
     const bx = src.x + src.w / 2 + v.x * (src.w / 2 + gap + nw.w / 2), by = src.y + src.h / 2 + v.y * (src.h / 2 + gap + nw.h / 2), step = v.x ? nw.h + 40 : nw.w + 40;
@@ -886,6 +910,7 @@ function mount(host, opts = {}) {
     const l = {...lineFrom({id: src.id, sd}, {id: nw.id, sd: OPP[sd]}), ...styleOfLinesFrom(src.id)};
     items.push(l, nw); sel = new Set([nw.id]); hover = null; render(); commit();
     if (!isVisible(nw)) panTo(nw);
+    return nw;
   }
   function isVisible(it) { const p0 = toScreen(it.x, it.y), p1 = toScreen(it.x + it.w, it.y + it.h); return p0.x > 0 && p0.y > 0 && p1.x < stage.clientWidth && p1.y < stage.clientHeight; }
   function panTo(it) { view.x = stage.clientWidth / 2 - (it.x + it.w / 2) * view.z; view.y = stage.clientHeight / 2 - (it.y + it.h / 2) * view.z; applyView(); renderUI(); placeCtx(); }
@@ -974,8 +999,8 @@ function mount(host, opts = {}) {
   function readEd() { let t = ed.innerText.replace(/ /g, " "); if (t.endsWith("\n") && !ed.textContent.endsWith("\n")) t = t.slice(0, -1); return t; }
   function placeEdit() {
     const it = get(editingId); if (!it) return;
-    const I = inset(it), z = view.z, L = layout(it), top = L.K ? ctop(it, L) : I.t, p = toScreen(it.x + I.l, it.y + top);
-    Object.assign(edWrap.style, {left: p.x + "px", top: p.y + "px", width: Math.max(8, (it.w - I.l - I.r) * z) + "px",
+    const I = inset(it), z = view.z, L = layout(it), top = L.K ? ctop(it, L) : I.t, ex = L.CK ? L.CK.ex : 0, p = toScreen(it.x + I.l + ex, it.y + top);
+    Object.assign(edWrap.style, {left: p.x + "px", top: p.y + "px", width: Math.max(8, (it.w - I.l - I.r - ex) * z) + "px",
       height: Math.max(8, (L.K ? Math.max(L.textH, L.lh) : it.h - I.t - I.b) * z) + "px", alignItems: L.K ? "flex-start" : "center"});
     Object.assign(ed.style, {fontSize: it.fs * z + "px", lineHeight: LH, fontWeight: it.b ? 700 : 400, fontStyle: it.it ? "italic" : "normal", color: it.tc, textAlign: {l: "left", r: "right"}[it.al] || "center",
       minWidth: it.shp === "text" ? "1px" : "100%", whiteSpace: it.shp === "text" && it.aw ? "pre" : "pre-wrap"});
@@ -984,6 +1009,10 @@ function mount(host, opts = {}) {
   ed.addEventListener("keydown", e => {
     e.stopPropagation();
     if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finishEdit(); stage.focus({preventScroll: true}); }
+    else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {               // hình việc: Enter = thêm hình việc mới bên dưới, nối mũi tên, gõ tiếp (Shift+Enter = xuống dòng)
+      const it = get(editingId);
+      if (it && it.ck) { e.preventDefault(); const id = it.id; finishEdit(); const nw = quickAdd(id, "b"); if (nw) startEdit(nw.id, ""); }
+    }
     if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "i")) { e.preventDefault(); const it = get(editingId); if (it) { if (e.key === "b") it.b = it.b ? 0 : 1; else it.it = it.it ? 0 : 1; ctxKey = ""; render(); } }
   });
   ed.addEventListener("blur", () => setTimeout(() => { if (editingId && document.activeElement !== ed && !ctxBar.contains(document.activeElement) && !pop.contains(document.activeElement)) finishEdit(); }, 0));
@@ -1053,6 +1082,7 @@ function mount(host, opts = {}) {
     if (e.button === 0 && tool === "select" && opts.save && !e.shiftKey) {   // bấm ô tick của việc trong hình: xong / chưa xong (cả chế độ xem)
       const id0 = itemUnder(e), it0 = id0 && get(id0), tid = it0 ? tkAt(it0, toWorld(e), true) : null;
       if (tid) { e.preventDefault(); pointers.delete(e.pointerId); toggleTk(it0, tid); return; }
+      if (it0 && ckAt(it0, toWorld(e))) { e.preventDefault(); pointers.delete(e.pointerId); toggleCk(it0); return; }
     }
     if (ro) {                                                            // chế độ xem: chỉ kéo trang
       svg.setPointerCapture(e.pointerId); drag = {type: "pan", sx: e.clientX, sy: e.clientY, v0: {...view}}; stage.classList.add("dg-panning"); return;
@@ -1253,7 +1283,8 @@ function mount(host, opts = {}) {
     const rows = [];
     if (L.length) {
       if (one && one.t === "s" && !one.lk) rows.push(["Sửa chữ", "Enter", () => startEdit(one.id)]);
-      if (one && one.t === "s" && one.shp !== "text" && !one.lk) rows.push([(one.tk || []).length ? "Danh sách việc…" : "Thêm danh sách việc", "", () => tasksPop(one.id)]);
+      if (one && one.t === "s" && one.shp !== "text" && !one.lk) rows.push([one.ck ? "Bỏ ô tick (không còn là việc)" : "Biến thành việc (ô tick)", "", () => { if (one.ck) { delete one.ck; delete one.cd; } else one.ck = 1; render(); commit(); }],
+        [(one.tk || []).length ? "Danh sách việc…" : "Thêm danh sách việc", "", () => tasksPop(one.id)]);
       if (one && one.t === "l" && !one.lk) rows.push(["Chữ trên đường nối", "Enter", () => editLabel(one.id)]);
       rows.push(["Sao chép", "Ctrl+C", () => copySel()], ["Cắt", "Ctrl+X", () => copySel(true)], ["Nhân bản", "Ctrl+D", dupSel], 0,
         ["Đưa lên trên cùng", "Ctrl+Alt+]", () => layer("front")], ["Đưa xuống dưới cùng", "Ctrl+Alt+[", () => layer("back")],
@@ -1429,6 +1460,8 @@ const css = document.createElement("style");
 css.textContent = `
 .dg-root{isolation:isolate;display:flex;flex-direction:column;height:100%;min-height:0;background:#fff;color:#1f2330;font-family:${FONT};font-size:14px;line-height:1.4;position:relative}
 .dg-root *{box-sizing:border-box}
+.dg-root,.dg-overlay{color-scheme:light}
+.dg-root input,.dg-root textarea,.dg-root select{color:#1f2330}
 .dg-root [hidden]{display:none!important}
 .dg-root button{font:inherit;color:inherit}
 .dg-top{display:flex;align-items:center;gap:4px;padding:6px 10px;border-bottom:1px solid #e6e7ec;background:#fff;flex-wrap:wrap;position:relative;z-index:6}
