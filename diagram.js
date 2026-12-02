@@ -80,6 +80,109 @@ function wrap(txt, maxW, font) {
   }
   return out;
 }
+
+/* ---- chữ định dạng riêng từng cụm + gạch đầu dòng (chủ nhà 02/12) ----
+   it.txt  = chữ thuần (VM-TickTick, tìm kiếm vẫn đọc ô này)
+   it.rt   = [{t, b, i, u, s, c, z}] các cụm chữ, ghép lại đúng bằng it.txt; chỉ ghi ô khác kiểu chung của hình (b đậm, i nghiêng, u gạch chân,
+             s gạch ngang, c màu, z cỡ). it.txt bị sửa ở nơi khác (không khớp) thì bỏ qua it.rt.
+   it.li   = [0 | "b" | "n"] từng đoạn (tách bởi \n): 0 thường, "b" gạch đầu dòng •, "n" đánh số 1. 2. 3. */
+const ST_KEYS = ["b", "i", "u", "s", "c", "z"];
+const baseSt = it => ({b: it.b ? 1 : 0, i: it.it ? 1 : 0, u: 0, s: 0, c: String(it.tc || "#000000").toLowerCase(), z: it.fs || 22});
+const sameSt = (a, b) => ST_KEYS.every(k => a[k] === b[k]);
+function flatOf(it) {                       // → {chars: [{ch, st}], li: [...]} (mỗi ký tự một kiểu đầy đủ)
+  const B = baseSt(it), txt = String(it.txt || ""), chars = [];
+  let rt = Array.isArray(it.rt) ? it.rt : null;
+  if (rt && rt.map(r => String(r.t || "")).join("") !== txt) rt = null;
+  if (!rt) for (const ch of txt) chars.push({ch, st: B});
+  else for (const r of rt) {
+    const st = {b: r.b ?? B.b, i: r.i ?? B.i, u: r.u ?? 0, s: r.s ?? 0, c: String(r.c || B.c).toLowerCase(), z: Number(r.z) || B.z};
+    for (const ch of String(r.t || "")) chars.push({ch, st});
+  }
+  const n = txt.split("\n").length, li = [];
+  for (let k = 0; k < n; k++) { const v = Array.isArray(it.li) ? it.li[k] : 0; li.push(v === "b" || v === "n" ? v : 0); }
+  return {chars, li};
+}
+function storeFlat(it, chars, li) {         // ghi ngược vào hình: it.txt, it.rt (chỉ khi có cụm khác kiểu chung), it.li (chỉ khi có gạch đầu dòng)
+  const B = baseSt(it), runs = [];
+  for (const c of chars) { const last = runs[runs.length - 1]; if (last && sameSt(last.st, c.st)) last.t += c.ch; else runs.push({t: c.ch, st: c.st}); }
+  it.txt = chars.map(c => c.ch).join("");
+  const rt = runs.map(r => { const o = {t: r.t}; for (const k of ST_KEYS) if (r.st[k] !== B[k]) o[k] = r.st[k]; return o; });
+  if (rt.some(r => Object.keys(r).length > 1)) it.rt = rt; else delete it.rt;
+  const n = it.txt.split("\n").length, L = (li || []).slice(0, n).map(v => v === "b" || v === "n" ? v : 0);
+  while (L.length < n) L.push(0);
+  if (L.some(v => v)) it.li = L; else delete it.li;
+}
+function clearSt(it, key, f) {              // đổi kiểu cho CẢ hình: bỏ ô đó khỏi các cụm (f: đổi thay vì bỏ, vd nhân cỡ chữ)
+  if (!Array.isArray(it.rt)) return;
+  const F = flatOf(it), B = baseSt(it);
+  for (const c of F.chars) c.st = {...c.st, [key]: f ? f(c.st[key]) : B[key]};
+  storeFlat(it, F.chars, F.li);
+}
+function parasOf(it) {                      // các đoạn: [{li, runs: [{t, st}]}]
+  const F = flatOf(it), paras = [{li: F.li[0], runs: []}];
+  for (const c of F.chars) {
+    if (c.ch === "\n") { paras.push({li: F.li[paras.length] || 0, runs: []}); continue; }
+    const P = paras[paras.length - 1], last = P.runs[P.runs.length - 1];
+    if (last && sameSt(last.st, c.st)) last.t += c.ch; else P.runs.push({t: c.ch, st: c.st});
+  }
+  return paras;
+}
+const stFont = st => fontOf(st.z, st.b, st.i);
+function wrapRich(runs, maxW) {             // xuống dòng cho chữ nhiều kiểu: → [[{t, st, w}]]
+  const groups = [];                        // {sp, pieces}
+  for (const r of runs) for (const tok of r.t.split(/(\s+)/)) {
+    if (!tok) continue;
+    const sp = /^\s+$/.test(tok), last = groups[groups.length - 1];
+    if (last && last.sp === sp) last.pieces.push({t: tok, st: r.st}); else groups.push({sp, pieces: [{t: tok, st: r.st}]});
+  }
+  const W = pc => measure(pc.t, stFont(pc.st)), lines = [[]], cur = () => lines[lines.length - 1];
+  let lw = 0, space = null;
+  const put = pc => { const w = W(pc); cur().push({...pc, w}); lw += w; };
+  for (const g of groups) {
+    if (g.sp) { if (cur().length) space = g; continue; }
+    const gw = g.pieces.reduce((a, pc) => a + W(pc), 0);
+    if (cur().length) {
+      const sw = space ? space.pieces.reduce((a, pc) => a + W(pc), 0) : 0;
+      if (lw + sw + gw <= maxW) { if (space) space.pieces.forEach(put); g.pieces.forEach(put); space = null; continue; }
+      lines.push([]); lw = 0;
+    }
+    space = null;
+    if (gw <= maxW) { g.pieces.forEach(put); continue; }
+    for (const pc of g.pieces) for (const ch of pc.t) {             // từ quá dài: cắt theo ký tự
+      const w = W({t: ch, st: pc.st}); if (lw + w > maxW && cur().length) { lines.push([]); lw = 0; } put({t: ch, st: pc.st});
+    }
+  }
+  return lines.map(segs => { const out = []; for (const sg of segs) { const l = out[out.length - 1]; if (l && sameSt(l.st, sg.st)) { l.t += sg.t; l.w += sg.w; } else out.push({...sg}); } return out; });
+}
+function richRows(it, maxW) {               // các dòng chữ của hình: [{y, lh, z, segs, w (cả phần thụt), ind, mark}]
+  if (!String(it.txt || "")) return {rows: [], h: 0, nat: 0};
+  const rows = []; let y = 0, n = 0, nat = 0;
+  for (const P of parasOf(it)) {
+    n = P.li === "n" ? n + 1 : 0;
+    const st0 = P.runs[0] ? P.runs[0].st : baseSt(it), z0 = st0.z;
+    let mark = null, ind = 0;
+    if (P.li) { const mt = P.li === "b" ? "•" : n + "."; ind = Math.max(z0 * 1.1, measure(mt + " ", stFont({...st0, i: 0}))); mark = {t: mt, st: {...st0, u: 0, s: 0}}; }
+    nat = Math.max(nat, ind + P.runs.reduce((a, r) => a + measure(r.t, stFont(r.st)), 0));
+    wrapRich(P.runs, Math.max(8, maxW - ind)).forEach((segs, k) => {
+      const z = segs.length ? Math.max(...segs.map(sg => sg.st.z)) : z0, lh = z * LH;
+      rows.push({y, lh, z, segs, w: ind + segs.reduce((a, sg) => a + sg.w, 0), ind, mark: k ? null : mark});
+      y += lh;
+    });
+  }
+  return {rows, h: y, nat};
+}
+function richSVG(it, L, x0, top) {          // vẽ các dòng chữ của hình (toạ độ trong hình)
+  let s = "";
+  const deco = st => st.u && st.s ? "underline line-through" : st.u ? "underline" : st.s ? "line-through" : "";
+  const attrs = st => `font-size="${r1(st.z)}" font-weight="${st.b ? 700 : 400}"${st.i ? ' font-style="italic"' : ""} fill="${st.c}"${deco(st) ? ` text-decoration="${deco(st)}"` : ""}`;
+  for (const R of L.rows) {
+    const rx = it.al === "l" ? x0 : it.al === "r" ? x0 + L.maxW - R.w : x0 + (L.maxW - R.w) / 2, by = r1(top + R.y + R.lh / 2 + R.z * .36);
+    if (R.mark) s += `<text x="${r1(rx)}" y="${by}" font-family='${FONT}' ${attrs(R.mark.st)}>${esc(R.mark.t)}</text>`;
+    if (!R.segs.length) continue;
+    s += `<text x="${r1(rx + R.ind)}" y="${by}" font-family='${FONT}' xml:space="preserve">` + R.segs.map(sg => `<tspan ${attrs(sg.st)}>${esc(sg.t)}</tspan>`).join("") + "</text>";
+  }
+  return s;
+}
 function tkLayout(it, maxW) {               // danh sách việc trong hình (chủ nhà 30/11): ô tick + chữ, nằm dưới chữ của hình
   if (it.shp === "text" || !Array.isArray(it.tk) || !it.tk.length) return null;
   const fs = Math.max(13, Math.round(it.fs * .72)), lh = fs * 1.35, cb = Math.round(fs * .95), ind = cb + Math.round(fs * .55), font = fontOf(fs, 0, 0), gap = fs * .3;
@@ -90,23 +193,23 @@ function tkLayout(it, maxW) {               // danh sách việc trong hình (ch
 const ckSize = it => ({cb: Math.round(it.fs * .9), ex: Math.round(it.fs * .9) + Math.round(it.fs * .45)});   // ô tick của hình việc: cỡ, phần chừa bên trái chữ
 function layout(it) {
   const I = inset(it), font = fontOf(it.fs, it.b, it.it), CK = it.ck && it.shp !== "text" ? ckSize(it) : null, maxW = Math.max(8, it.w - I.l - I.r - (CK ? CK.ex : 0));
-  const lines = (it.txt || "") ? wrap(it.txt, maxW, font) : [], lh = it.fs * LH, textH = lines.length * lh;
+  const RR = richRows(it, maxW), rows = RR.rows, lines = rows.map(r => r.segs.map(sg => sg.t).join("")), lh = it.fs * LH, textH = RR.h;
   const K = tkLayout(it, it.w - I.l - I.r), tH = CK ? Math.max(textH, lh) : textH, gap = K && (lines.length || CK) ? it.fs * .55 : 0;
-  return {I, font, lines, lh, textH: tH, K, gap, contentH: tH + gap + (K ? K.h : 0), CK, maxW};
+  return {I, font, lines, rows, nat: RR.nat, lh, textH: tH, K, gap, contentH: tH + gap + (K ? K.h : 0), CK, maxW};
 }
 function ckRect(it, L) {                    // ô tick của hình việc (toạ độ trong hình)
   L = L || layout(it); if (!L.CK) return null;
   const x0 = L.I.l + L.CK.ex, x1 = it.w - L.I.r, top = ctop(it, L);
-  const wMax = L.lines.length ? Math.min(x1 - x0, Math.max(...L.lines.map(t => measure(t, L.font)))) : 0;
+  const wMax = L.rows.length ? Math.min(x1 - x0, Math.max(...L.rows.map(r => r.w))) : 0, lh0 = L.rows.length ? L.rows[0].lh : L.lh;
   const tx = it.al === "l" ? x0 : it.al === "r" ? x1 - wMax : (x0 + x1) / 2 - wMax / 2;
-  return {x: tx - L.CK.ex, y: top + L.lh / 2 - L.CK.cb / 2, s: L.CK.cb};
+  return {x: tx - L.CK.ex, y: top + lh0 / 2 - L.CK.cb / 2, s: L.CK.cb};
 }
 const ctop = (it, L) => L.I.t + (it.h - L.I.t - L.I.b - L.contentH) / 2;   // đỉnh khối chữ + danh sách việc (toạ độ trong hình)
 function fit(it) {                         // chữ dài thì hình tự cao lên (như Canva); hộp chữ cao đúng bằng chữ
   const L = layout(it);
   if (it.shp === "text") {
     if (it.aw) {
-      const nat = Math.max(...String(it.txt || "").split("\n").map(t => measure(t, L.font)), it.fs);
+      const nat = Math.max(richRows(it, 1e9).nat, it.fs);
       it.w = Math.ceil(clamp(nat + 6, 30, 900));
     }
     it.h = Math.max(L.lh, layout(it).textH);
@@ -247,12 +350,14 @@ function shapeSVG(it, hideText) {
     s += `<rect x="${r1(R.x)}" y="${r1(R.y)}" width="${R.s}" height="${R.s}" rx="${r1(R.s * .2)}" fill="${it.cd ? it.tc : "none"}" stroke="${it.tc}" stroke-width="${r1(Math.max(1.5, it.fs * .1))}" pointer-events="none"/>`;
     if (it.cd) s += `<path d="M${r1(R.x + R.s * .24)},${r1(R.y + R.s * .52)}l${r1(R.s * .18)},${r1(R.s * .2)}l${r1(R.s * .34)},${r1(-R.s * .4)}" fill="none" stroke="${chk}" stroke-width="${r1(R.s * .14)}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`;
   }
-  if (!hideText && L.lines.length) {
-    const I = L.I, x0 = I.l + (L.CK ? L.CK.ex : 0), x1 = it.w - I.r, top = ctop(it, L);
-    const ax = it.al === "l" ? x0 : it.al === "r" ? x1 : (x0 + x1) / 2, anc = it.al === "l" ? "start" : it.al === "r" ? "end" : "middle";
-    s += `<text font-family='${FONT}' font-size="${it.fs}" font-weight="${it.b ? 700 : 400}"${it.it ? ' font-style="italic"' : ""} fill="${it.tc}" text-anchor="${anc}"${L.CK && it.cd ? ' opacity=".55" text-decoration="line-through"' : ""} pointer-events="none">`;
-    L.lines.forEach((t, i) => { s += `<tspan x="${r1(ax)}" y="${r1(top + i * L.lh + L.lh / 2 + it.fs * .36)}">${esc(t) || " "}</tspan>`; });
-    s += "</text>";
+  if (!hideText && L.rows.length) {
+    const x0 = L.I.l + (L.CK ? L.CK.ex : 0), done = L.CK && it.cd;
+    s += `<g pointer-events="none"${done ? ' opacity=".55"' : ""}>` + richSVG(it, L, x0, ctop(it, L));
+    if (done) for (const R of L.rows) {                                   // việc đã xong: gạch ngang cả dòng
+      const rx = it.al === "l" ? x0 : it.al === "r" ? x0 + L.maxW - R.w : x0 + (L.maxW - R.w) / 2, yy = r1(ctop(it, L) + R.y + R.lh / 2);
+      if (R.segs.length) s += `<path d="M${r1(rx + R.ind)},${yy}h${r1(R.w - R.ind)}" stroke="${it.tc}" stroke-width="${r1(Math.max(1.2, it.fs * .07))}"/>`;
+    }
+    s += "</g>";
   }
   return s + "</g>";
 }
@@ -428,6 +533,8 @@ const IC = {
   dup: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>', lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
   unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 017.5-2"/>', more: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
+  ul: '<circle cx="5" cy="7" r="1.3" fill="currentColor"/><circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="5" cy="17" r="1.3" fill="currentColor"/><path d="M9.5 7H20M9.5 12H20M9.5 17H20"/>',
+  ol: '<path d="M4 5h1.5v4M4 9h3M4 14.2c.4-.7 2.6-.8 2.6.5 0 1-2.6 1.6-2.6 2.8h2.8M9.5 7H20M9.5 12H20M9.5 17H20"/>',
   alL: '<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>', alC: '<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>', alR: '<path d="M4 6h16M10 10h10M4 14h16M10 18h10"/>',
   elbow: '<path d="M4 19v-7h16V5"/>', straight: '<path d="M4 19L20 5"/>', curve: '<path d="M4 19C12 19 12 5 20 5"/>',
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', png: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', close: '<path d="M15 5l-7 7 7 7"/>',
@@ -496,7 +603,7 @@ function mount(host, opts = {}) {
   const ctxBar = q(".dg-ctx"), pop = q(".dg-pop"), menu = q(".dg-menu"), hint = q(".dg-hint"), edWrap = q(".dg-edit"), ed = q(".dg-ed"), lblIn = q(".dg-lbl");
   const titleIn = q(".dg-title");
   if (titleIn) titleIn.value = opts.title || "";
-  try { ed.contentEditable = "plaintext-only"; } catch {} if (ed.contentEditable !== "plaintext-only") ed.contentEditable = "true";
+  ed.contentEditable = "true";   // chữ có định dạng riêng từng cụm (02/12): ô gõ là HTML, đọc ngược thành mô hình it.txt / it.rt / it.li
 
   const get = id => items.find(i => i.id === id);
   const J = x => JSON.stringify(x);
@@ -655,7 +762,7 @@ function mount(host, opts = {}) {
   function placeCtx() {
     const L = selList();
     if (!L.length || (drag && drag.moved) || (drag && drag.type === "pen")) { ctxBar.hidden = true; ctxKey = ""; return; }
-    const key = L.map(i => i.id).join(",") + "|" + JSON.stringify(L.map(i => [i.fill, i.stroke, i.sw, i.dash, i.tc, i.fs, i.b, i.it, i.al, i.col, i.lw, i.rt, i.s, i.e, i.lk, i.shp, i.tk && i.tk.length, i.tk && i.tk.filter(x => x.d).length, i.tt, i.ck]));
+    const key = L.map(i => i.id).join(",") + "|" + JSON.stringify(L.map(i => [i.fill, i.stroke, i.sw, i.dash, i.tc, i.fs, i.b, i.it, i.al, i.col, i.lw, i.rt, i.s, i.e, i.lk, i.shp, i.tk && i.tk.length, i.tk && i.tk.filter(x => x.d).length, i.tt, i.ck, i.rt, i.li]));
     if (key !== ctxKey) { ctxKey = key; buildCtx(L); }
     ctxBar.hidden = false;
     const b = union(L, map()); if (!b) return;
@@ -681,7 +788,12 @@ function mount(host, opts = {}) {
         }
         h += B("fs-", "−", "Chữ nhỏ hơn") + `<input class="dg-fs" type="number" min="6" max="200" value="${Math.round(f.fs)}" title="Cỡ chữ">` + B("fs+", "+", "Chữ to hơn");
         h += B("tc", `<span class="dg-A" style="border-color:${f.tc}">A</span>`, "Màu chữ");
-        h += B("b", "<b>B</b>", "Chữ đậm (Ctrl+B)", S.every(i => i.b) ? "on" : "") + B("i", "<i>I</i>", "Chữ nghiêng (Ctrl+I)", S.every(i => i.it) ? "on" : "");
+        const allSt = k => S.every(it => { const F = flatOf(it); return F.chars.length ? F.chars.every(c => c.ch === "\n" || c.st[k]) : 0; });
+        const tip = " — bôi đen một cụm chữ khi đang gõ để chỉ đổi cụm đó";
+        h += B("b", "<b>B</b>", "Chữ đậm (Ctrl+B)" + tip, S.every(i => i.b) || allSt("b") ? "on" : "") + B("i", "<i>I</i>", "Chữ nghiêng (Ctrl+I)" + tip, S.every(i => i.it) || allSt("i") ? "on" : "");
+        h += B("u", "<u>U</u>", "Gạch chân (Ctrl+U)" + tip, allSt("u") ? "on" : "") + B("s", "<s>S</s>", "Gạch ngang (Ctrl+Shift+X)" + tip, allSt("s") ? "on" : "");
+        const lis = S.flatMap(it => flatOf(it).li);
+        h += B("li", svgI(lis.length && lis.every(v => v === "n") ? "ol" : "ul"), "Gạch đầu dòng: • / 1. 2. 3. / bỏ (Ctrl+Shift+8)", lis.some(v => v) ? "on" : "");
         h += B("al", svgI(f.al === "l" ? "alL" : f.al === "r" ? "alR" : "alC"), "Căn chữ: trái / giữa / phải");
         if (solid.length) h += B("ck", svgI("ckbox"), "Biến hình thành một việc có ô tick (Enter khi gõ chữ = thêm việc mới bên dưới)", solid.every(i => i.ck) ? "on" : "");
         if (S.length === 1 && f.shp !== "text") { const n = (f.tk || []).length, dn = (f.tk || []).filter(x => x.d).length;
@@ -709,17 +821,18 @@ function mount(host, opts = {}) {
     const fsIn = ctxBar.querySelector(".dg-fs");
     if (fsIn) {
       fsIn.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") fsIn.blur(); };
-      fsIn.onchange = () => { const v = clamp(Number(fsIn.value) || 22, 6, 200); apply(it => { if (it.t === "s") it.fs = v; }); };
+      fsIn.onchange = () => { const v = clamp(Number(fsIn.value) || 22, 6, 200); fmtSize(() => v); };
     }
   }
   ctxBar.addEventListener("pointerdown", e => e.stopPropagation());
+  for (const el of [ctxBar, pop]) el.addEventListener("mousedown", e => { if (editingId && !e.target.closest("input, textarea, select")) e.preventDefault(); });   // đang gõ: bấm nút không làm mất vùng bôi đen
   ctxBar.addEventListener("click", e => {
     const b = e.target.closest("[data-c]"); if (!b) return;
     const c = b.dataset.c, L = selList(), S = L.filter(i => i.t === "s");
     const at = () => { const r = b.getBoundingClientRect(), s = stage.getBoundingClientRect(); return {x: r.left - s.left, y: r.bottom - s.top + 6}; };
-    if (c === "fs-" || c === "fs+") { const d = c === "fs+" ? 1 : -1; apply(it => { if (it.t === "s") it.fs = clamp(Math.round(it.fs + d * Math.max(1, it.fs * .1)), 6, 200); }); return; }
-    if (c === "b") { const v = S.every(i => i.b) ? 0 : 1; apply(it => { if (it.t === "s") it.b = v; }); return; }
-    if (c === "i") { const v = S.every(i => i.it) ? 0 : 1; apply(it => { if (it.t === "s") it.it = v; }); return; }
+    if (c === "fs-" || c === "fs+") { const d = c === "fs+" ? 1 : -1; return fmtSize(z => z + d * Math.max(1, z * .1)); }
+    if (c === "b" || c === "i" || c === "u" || c === "s") return fmtToggle(c);
+    if (c === "li") return showPop(at(), "Gạch đầu dòng", [[0, "alL", "Không"], ["b", "ul", "Gạch đầu dòng •"], ["n", "ol", "Đánh số 1. 2. 3."]].map(([v, ic, t]) => ({html: svgI(ic) + `<span>${t}</span>`, fn: () => fmtList(v)})), "list");
     if (c === "al") { const nx = {l: "c", c: "r", r: "l"}[S[0].al || "c"]; apply(it => { if (it.t === "s") it.al = nx; }); return; }
     if (c === "dup") return dupSel();
     if (c === "tasks") return tasksPop(S[0].id);
@@ -734,7 +847,7 @@ function mount(host, opts = {}) {
     }
     if (c === "kind") return showPop(at(), "Kiểu hình", SHAPES.map(([k, t]) => ({html: shpIcon(k), title: t, on: S[0].shp === k, fn: () => apply(it => { if (it.t === "s" && it.shp !== "text" && it.shp !== "sticky") it.shp = k; })})), "grid");
     if (c === "fill") return colorPop(at(), "Màu nền", S.find(i => i.shp !== "text").fill, v => apply(it => { if (it.t === "s" && it.shp !== "text") it.fill = v; }), true);
-    if (c === "tc") return colorPop(at(), "Màu chữ", S[0].tc, v => apply(it => { if (it.t === "s") it.tc = v; }));
+    if (c === "tc") return colorPop(at(), "Màu chữ", S[0].tc, v => fmtColor(v));
     if (c === "lcol") return colorPop(at(), "Màu đường", L.find(i => i.t === "l").col, v => { lineStyle.col = v; apply(it => { if (it.t === "l") it.col = v; }); });
     if (c === "dcol") return colorPop(at(), "Màu nét vẽ", L.find(i => i.t === "d").col, v => { penStyle.col = v; apply(it => { if (it.t === "d") it.col = v; }); });
     if (c === "stroke") return strokePop(at(), S.find(i => i.shp !== "text"));
@@ -897,7 +1010,7 @@ function mount(host, opts = {}) {
   /* bấm nút + cạnh hình (như Canva): thêm hình giống hệt theo hướng đó và tự nối; chỗ đó có hình rồi thì dịch sang bên */
   function quickAdd(id, sd) {
     const src = get(id); if (!src) return;
-    const v = DIRV[sd], nw = {...clone(src), id: uid(), txt: "", lk: 0}; delete nw.tk; delete nw.cd;
+    const v = DIRV[sd], nw = {...clone(src), id: uid(), txt: "", lk: 0}; delete nw.tk; delete nw.cd; delete nw.rt; delete nw.li;
     if (src.tk && nw.shp !== "text") nw.h = (SIZE[nw.shp] || SIZE.round)[1];
     if (nw.shp === "text") { nw.w = Math.max(nw.w, 160); }
     const gap = v.y ? 110 : 90, M = map();
@@ -988,7 +1101,8 @@ function mount(host, opts = {}) {
     const it = get(id); if (!it || it.t !== "s" || it.lk) return;
     closePop(); closeMenu();
     editingId = id; sel = new Set([id]); hover = null;
-    ed.textContent = initial != null ? initial : it.txt; if (initial != null) { it.txt = initial; }
+    if (initial != null) { it.txt = initial; delete it.rt; delete it.li; }
+    fillEd(it); edSel = [0, 0];
     edWrap.hidden = false; render();
     ed.focus({preventScroll: true});
     const r = document.createRange(), s = getSelection();
@@ -996,7 +1110,141 @@ function mount(host, opts = {}) {
     if (pt && initial == null && document.caretRangeFromPoint) { const cr = document.caretRangeFromPoint(pt.x, pt.y); if (cr && ed.contains(cr.startContainer)) { s.removeAllRanges(); s.addRange(cr); placed = true; } }
     if (!placed) { r.selectNodeContents(ed); if (initial != null) r.collapse(false); s.removeAllRanges(); s.addRange(r); }
   }
-  function readEd() { let t = ed.innerText.replace(/ /g, " "); if (t.endsWith("\n") && !ed.textContent.endsWith("\n")) t = t.slice(0, -1); return t; }
+  /* ---------- gõ chữ có định dạng riêng từng cụm + gạch đầu dòng (chủ nhà 02/12) ---------- */
+  let edSel = [0, 0];                         // vùng bôi đen trong ô gõ (vị trí ký tự trong it.txt), nhớ lại khi bấm nút trên thanh nổi
+  const LI_CLS = {b: "li-b", n: "li-n"};
+  function stCss(st, B) {
+    let c = "";
+    if (st.b !== B.b) c += `font-weight:${st.b ? 700 : 400};`;
+    if (st.i !== B.i) c += `font-style:${st.i ? "italic" : "normal"};`;
+    const d = [st.u && "underline", st.s && "line-through"].filter(Boolean).join(" "); if (d) c += `text-decoration:${d};`;
+    if (st.c !== B.c) c += `color:${st.c};`;
+    if (st.z !== B.z) c += `font-size:${Math.round(st.z / B.z * 1000) / 1000}em;`;
+    return c;
+  }
+  function fillEd(it) {
+    const B = baseSt(it); let h = "";
+    for (const P of parasOf(it)) h += `<div${P.li ? ` class="${LI_CLS[P.li]}"` : ""}>` +
+      (P.runs.length ? P.runs.map(r => { const c = stCss(r.st, B); return c ? `<span style="${c}">${esc(r.t)}</span>` : esc(r.t); }).join("") : "<br>") + "</div>";
+    ed.innerHTML = h;
+  }
+  const toHex = c => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c || ""); return m ? "#" + [m[1], m[2], m[3]].map(v => (+v).toString(16).padStart(2, "0")).join("") : /^#[0-9a-f]{6}$/i.test(c || "") ? c.toLowerCase() : null; };
+  function elSt(el, st) {
+    st = {...st}; const t = el.tagName;
+    if (t === "B" || t === "STRONG") st.b = 1;
+    if (t === "I" || t === "EM") st.i = 1;
+    if (t === "U") st.u = 1;
+    if (t === "S" || t === "STRIKE" || t === "DEL") st.s = 1;
+    if (t === "FONT" && el.getAttribute("color")) st.c = toHex(el.getAttribute("color")) || st.c;
+    const S = el.style; if (!S) return st;
+    if (S.fontWeight) st.b = S.fontWeight === "bold" || +S.fontWeight >= 600 ? 1 : 0;
+    if (S.fontStyle) st.i = S.fontStyle === "italic" ? 1 : 0;
+    const td = S.textDecorationLine || S.textDecoration;
+    if (td) { st.u = /underline/.test(td) ? 1 : 0; st.s = /line-through/.test(td) ? 1 : 0; }
+    if (S.color) st.c = toHex(S.color) || st.c;
+    if (S.fontSize) { const v = parseFloat(S.fontSize); if (v > 0) st.z = /em$/.test(S.fontSize) ? r1(st.z * v) : /px$/.test(S.fontSize) ? r1(v / view.z) : st.z; }
+    return st;
+  }
+  function readFlat(root, it) {               // ô gõ (HTML) → {chars, li}
+    const B = baseSt(it), chars = [], li = [0];
+    let open = true, pend = false;
+    const nl = v => { chars.push({ch: "\n", st: chars.length ? chars[chars.length - 1].st : B}); li.push(v || 0); open = true; pend = false; };
+    const liOf = el => el.classList.contains("li-b") ? "b" : el.classList.contains("li-n") ? "n" : 0;
+    (function walk(n, st) {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) {
+          const t = c.data.replace(/ /g, " ").replace(/\r/g, ""); if (!t) continue;
+          if (pend) nl(0);
+          for (const ch of t) { if (ch === "\n") nl(0); else { chars.push({ch, st}); open = false; } }
+          continue;
+        }
+        if (c.nodeType !== 1) continue;
+        if (c.tagName === "BR") { if (!c.nextSibling && c.parentNode !== root && c.parentNode !== ed) continue; if (pend) nl(0); nl(0); continue; }
+        if (/^(DIV|P|LI|H[1-6]|BLOCKQUOTE|PRE|UL|OL)$/.test(c.tagName)) {
+          const v = liOf(c);
+          if (!open || pend) nl(v); else li[li.length - 1] = v;
+          open = true; walk(c, elSt(c, st)); pend = true; continue;
+        }
+        walk(c, elSt(c, st));
+      }
+    })(root, B);
+    return {chars, li};
+  }
+  function edOffsets() {                      // vùng bôi đen hiện tại → [đầu, cuối] (vị trí ký tự), null nếu không nằm trong ô gõ
+    const sl = getSelection(); if (!sl || !sl.rangeCount) return null;
+    const r = sl.getRangeAt(0), it = get(editingId); if (!it || !ed.contains(r.startContainer) || !ed.contains(r.endContainer)) return null;
+    const off = (node, o) => { const R = document.createRange(); R.selectNodeContents(ed); R.setEnd(node, o); const d = document.createElement("div"); d.appendChild(R.cloneContents()); return readFlat(d, it).chars.length; };
+    return [off(r.startContainer, r.startOffset), off(r.endContainer, r.endOffset)];
+  }
+  function setEdSel(a, b) {
+    const pos = k => {
+      const divs = [...ed.children]; let rem = k;
+      for (const d of divs) {
+        const len = d.textContent.length;
+        if (rem <= len) { const w = document.createTreeWalker(d, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) { if (rem <= n.data.length) return [n, rem]; rem -= n.data.length; } return [d, 0]; }
+        rem -= len + 1;
+      }
+      const d = divs[divs.length - 1] || ed; return [d, d.childNodes.length];
+    };
+    try { const [sn, so] = pos(a), [en, eo] = pos(b), r = document.createRange(); r.setStart(sn, so); r.setEnd(en, eo); const sl = getSelection(); sl.removeAllRanges(); sl.addRange(r); } catch {}
+    edSel = [a, b];
+  }
+  const onSelChange = () => { if (editingId) { const o = edOffsets(); if (o) edSel = o; } };
+  document.addEventListener("selectionchange", onSelChange);
+  const paraAt = (F, off) => { let k = 0; for (let j = 0; j < off && j < F.chars.length; j++) if (F.chars[j].ch === "\n") k++; return k; };
+  function edSync(it, F, a, b) { storeFlat(it, F.chars, F.li); fillEd(it); render(); setEdSel(a, b ?? a); }
+  /* đổi kiểu cho cụm đang bôi đen (fn(các ký tự)); không bôi đen gì thì trả false để làm cho cả hình */
+  function fmtSel(fn) {
+    const it = get(editingId); if (!it) return false;
+    const lo = Math.min(...edSel), hi = Math.max(...edSel); if (lo === hi) return false;
+    const F = readFlat(ed, it), T = F.chars.slice(lo, hi).filter(c => c.ch !== "\n"); if (!T.length) return false;
+    fn(T); edSync(it, F, lo, hi); return true;
+  }
+  const setKey = (T, k, v) => { for (const c of T) c.st = {...c.st, [k]: typeof v === "function" ? v(c.st[k]) : v}; };
+  function setAll(it, k, v) { const F = flatOf(it); setKey(F.chars, k, v); storeFlat(it, F.chars, F.li); }
+  function setFs(it, v) { const F = flatOf(it), k = v / (it.fs || 22); it.fs = v; setKey(F.chars, "z", z => clamp(Math.round(z * k), 6, 300)); storeFlat(it, F.chars, F.li); }
+  function afterWhole() { const it = get(editingId); if (it) { fillEd(it); render(); setEdSel(edSel[0], edSel[1]); } }
+  /* các lệnh định dạng (nút trên thanh nổi + phím tắt): có bôi đen khi đang gõ → chỉ cụm đó; không thì cả hình */
+  function fmtToggle(k) {
+    if (fmtSel(T => setKey(T, k, T.every(c => c.st[k]) ? 0 : 1))) return;
+    const S = selList().filter(i => i.t === "s"), all = S.length && S.every(it => { const F = flatOf(it); return F.chars.length ? F.chars.every(c => c.ch === "\n" || c.st[k]) : (k === "b" ? it.b : k === "i" ? it.it : 0); });
+    const v = all ? 0 : 1;
+    apply(it => { if (it.t !== "s") return; if (k === "b") { it.b = v; clearSt(it, "b"); } else if (k === "i") { it.it = v; clearSt(it, "i"); } else setAll(it, k, v); });
+    afterWhole();
+  }
+  function fmtColor(v) {
+    if (fmtSel(T => setKey(T, "c", String(v).toLowerCase()))) return;
+    apply(it => { if (it.t === "s") { it.tc = v; clearSt(it, "c"); } }); afterWhole();
+  }
+  function fmtSize(fn) {                      // fn(cỡ cũ) → cỡ mới
+    if (fmtSel(T => setKey(T, "z", z => clamp(Math.round(fn(z)), 6, 300)))) return;
+    apply(it => { if (it.t === "s") setFs(it, clamp(Math.round(fn(it.fs)), 6, 200)); }); afterWhole();
+  }
+  const nextLi = arr => arr.length && arr.every(v => v === "b") ? "n" : arr.length && arr.every(v => v === "n") ? 0 : "b";
+  function fmtList(want) {                    // gạch đầu dòng: thường → • → 1. 2. 3. → thường (want = giá trị muốn đặt)
+    const it = get(editingId);
+    if (it) {
+      const F = readFlat(ed, it), lo = Math.min(...edSel), hi = Math.max(...edSel), ka = paraAt(F, lo), kb = paraAt(F, hi), idx = [];
+      for (let k = ka; k <= kb; k++) idx.push(k);
+      const v = want !== undefined ? want : nextLi(idx.map(k => F.li[k])); idx.forEach(k => F.li[k] = v);
+      edSync(it, F, lo, hi); return;
+    }
+    const S = selList().filter(i => i.t === "s" && !i.lk); if (!S.length) return;
+    const v = want !== undefined ? want : nextLi(S.flatMap(x => flatOf(x).li));
+    apply(x => { if (x.t !== "s") return; const F = flatOf(x); storeFlat(x, F.chars, F.li.map(() => v)); fit(x); });
+  }
+  function edNewline() {                      // Enter: đoạn mới giữ kiểu gạch đầu dòng; Enter ở dòng gạch đầu dòng trống = bỏ gạch đầu dòng
+    const it = get(editingId); if (!it) return;
+    const F = readFlat(ed, it), o = edOffsets() || [F.chars.length, F.chars.length];
+    let a = Math.min(...o); const b = Math.max(...o), k = paraAt(F, a);
+    F.li.splice(k + 1, paraAt(F, b) - k); F.chars.splice(a, b - a);
+    let s0 = a; while (s0 > 0 && F.chars[s0 - 1].ch !== "\n") s0--;
+    let e0 = a; while (e0 < F.chars.length && F.chars[e0].ch !== "\n") e0++;
+    if (F.li[k] && s0 === e0) { F.li[k] = 0; return edSync(it, F, a); }
+    const st = a > 0 && F.chars[a - 1].ch !== "\n" ? F.chars[a - 1].st : F.chars[a] ? F.chars[a].st : baseSt(it);
+    F.chars.splice(a, 0, {ch: "\n", st}); F.li.splice(k + 1, 0, F.li[k] || 0);
+    edSync(it, F, a + 1);
+  }
   function placeEdit() {
     const it = get(editingId); if (!it) return;
     const I = inset(it), z = view.z, L = layout(it), top = L.K ? ctop(it, L) : I.t, ex = L.CK ? L.CK.ex : 0, p = toScreen(it.x + I.l + ex, it.y + top);
@@ -1005,20 +1253,30 @@ function mount(host, opts = {}) {
     Object.assign(ed.style, {fontSize: it.fs * z + "px", lineHeight: LH, fontWeight: it.b ? 700 : 400, fontStyle: it.it ? "italic" : "normal", color: it.tc, textAlign: {l: "left", r: "right"}[it.al] || "center",
       minWidth: it.shp === "text" ? "1px" : "100%", whiteSpace: it.shp === "text" && it.aw ? "pre" : "pre-wrap"});
   }
-  ed.addEventListener("input", () => { const it = get(editingId); if (!it) return; it.txt = readEd(); render(); });
+  ed.addEventListener("input", () => { const it = get(editingId); if (!it) return; const F = readFlat(ed, it); storeFlat(it, F.chars, F.li); render(); });
+  ed.addEventListener("paste", e => {         // dán vào ô gõ: chỉ lấy chữ (không mang kiểu của trang khác vào)
+    e.preventDefault(); e.stopPropagation();
+    const t = (e.clipboardData && e.clipboardData.getData("text/plain")) || ""; if (t) document.execCommand("insertText", false, t.replace(/\r\n?/g, "\n"));
+  });
   ed.addEventListener("keydown", e => {
     e.stopPropagation();
-    if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finishEdit(); stage.focus({preventScroll: true}); }
-    else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {               // hình việc: Enter = thêm hình việc mới bên dưới, nối mũi tên, gõ tiếp (Shift+Enter = xuống dòng)
+    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (e.key === "Escape" || (e.key === "Enter" && mod)) { e.preventDefault(); finishEdit(); stage.focus({preventScroll: true}); return; }
+    if (e.key === "Enter" && !e.isComposing) {
       const it = get(editingId);
-      if (it && it.ck) { e.preventDefault(); const id = it.id; finishEdit(); const nw = quickAdd(id, "b"); if (nw) startEdit(nw.id, ""); }
+      if (it && it.ck && !e.shiftKey) { e.preventDefault(); const id = it.id; finishEdit(); const nw = quickAdd(id, "b"); if (nw) startEdit(nw.id, ""); return; }   // hình việc: Enter = thêm hình việc mới bên dưới
+      e.preventDefault(); edNewline(); return;
     }
-    if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "i")) { e.preventDefault(); const it = get(editingId); if (it) { if (e.key === "b") it.b = it.b ? 0 : 1; else it.it = it.it ? 0 : 1; ctxKey = ""; render(); } }
+    if (mod && !e.altKey && (k === "b" || k === "i" || k === "u")) { e.preventDefault(); const o = edOffsets(); if (o) edSel = o; fmtToggle(k); return; }
+    if (mod && e.shiftKey && (k === "x" || k === "s")) { e.preventDefault(); const o = edOffsets(); if (o) edSel = o; fmtToggle("s"); return; }
+    if (mod && e.shiftKey && (k === "8" || k === "*")) { e.preventDefault(); fmtList(); return; }
   });
   ed.addEventListener("blur", () => setTimeout(() => { if (editingId && document.activeElement !== ed && !ctxBar.contains(document.activeElement) && !pop.contains(document.activeElement)) finishEdit(); }, 0));
   function finishEdit() {
     const it = get(editingId); if (!it) { editingId = null; edWrap.hidden = true; return; }
-    it.txt = readEd().replace(/\s+$/, ""); editingId = null; edWrap.hidden = true;
+    const F = readFlat(ed, it);
+    while (F.chars.length && /\s/.test(F.chars[F.chars.length - 1].ch)) F.chars.pop();
+    storeFlat(it, F.chars, F.li); editingId = null; edWrap.hidden = true;
     if (it.shp === "text" && !it.txt.trim()) { items = items.filter(i => i !== it && !(i.t === "l" && (i.a.id === it.id || i.b.id === it.id))); sel.delete(it.id); }
     render(); commit();
   }
@@ -1416,7 +1674,7 @@ function mount(host, opts = {}) {
   function destroy() {
     if (editingId) finishEdit();
     destroyed = true; rsz.disconnect();
-    document.removeEventListener("keydown", onKey); document.removeEventListener("keyup", onKeyUp); document.removeEventListener("paste", onPaste);
+    document.removeEventListener("keydown", onKey); document.removeEventListener("keyup", onKeyUp); document.removeEventListener("paste", onPaste); document.removeEventListener("selectionchange", onSelChange);
     if (active === api) active = null; host.innerHTML = "";
   }
   const api = {destroy, flush: () => { if (editingId) finishEdit(); return flush(); }, data: () => ({v: 1, items: clone(items)}), hasPending: () => !!pending};
@@ -1452,6 +1710,80 @@ function decorate(el, opts = {}) {
       card.onclick = () => open(true);
       card.querySelector(".dgv-edit").onclick = e => { e.stopPropagation(); open(false); };
     }
+  });
+}
+
+
+/* chèn sơ đồ ĐÃ CÓ vào tài liệu (chủ nhà 02/12): một dòng link [◇ Sơ đồ: Tên](đường/dẫn.md) → khi xem hiện chính sơ đồ đó (luôn bản mới nhất),
+   bấm = xem toàn màn hình, ✎ Sửa sơ đồ = vẽ (lưu thẳng vào file sơ đồ gốc), ↗ = mở file sơ đồ. Gọi TRƯỚC khi đổi href của link trong trang. */
+const EMBED_RE = /^\s*◇\s*Sơ đồ(?![\p{L}\p{N}])\s*:?\s*/iu;
+function relPath(from, to) {                 // đường dẫn tương đối từ file "from" tới file "to"
+  const a = from.split("/").slice(0, -1), b = to.split("/");
+  let i = 0; while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
+  return [...a.slice(i).map(() => ".."), ...b.slice(i)].join("/");
+}
+const embedLabel = title => "◇ Sơ đồ: " + String(title || "Sơ đồ").replace(/[\[\]\n]+/g, " ").replace(/\s+/g, " ").trim();
+const embedHref = (from, to) => relPath(from, to).split("/").map(encodeURIComponent).join("/");
+const embedMarkdown = (from, to, title) => `[${embedLabel(title)}](${embedHref(from, to)})`;
+function decorateEmbeds(el, opts = {}) {
+  el.querySelectorAll("a[href]").forEach(a => {
+    const h = a.getAttribute("href") || "";
+    if (!EMBED_RE.test(a.textContent) || /^[a-z]+:/i.test(h) || !/\.md(#.*)?$/i.test(h)) return;
+    let rel = h.replace(/#.*$/, ""); try { rel = decodeURIComponent(rel); } catch {}
+    const path = opts.resolve(rel), name = a.textContent.replace(EMBED_RE, "").trim() || path;
+    const p = a.closest("p"), only = p && p.textContent.trim() === a.textContent.trim() && !p.querySelector("img");
+    const card = document.createElement("div"); card.className = "dgv dgv-emb";
+    card.innerHTML = `<div class="dgv-body"><div class="dgv-empty">Đang tải sơ đồ…</div></div>
+      <div class="dgv-bar"><span>◇ <b></b></span><button type="button" class="dgv-go" title="Mở file sơ đồ">↗ Mở</button></div>`;
+    card.querySelector("b").textContent = name;
+    if (only) p.replaceWith(card); else if (p) { a.remove(); p.after(card); } else a.replaceWith(card);   // link lẫn trong đoạn chữ: sơ đồ hiện ngay sau đoạn đó
+    card.querySelector(".dgv-go").onclick = e => { e.stopPropagation(); opts.open && opts.open(path); };
+    Promise.resolve().then(() => opts.load(path)).then(text => {
+      const b = text != null ? blocks(text)[0] : null;
+      if (!b) { card.querySelector(".dgv-body").innerHTML = `<div class="dgv-empty">Không thấy sơ đồ ở <code>${esc(path)}</code></div>`; return; }
+      const data = parse(b.json), title = titleOf(text) || name;
+      card.querySelector("b").textContent = title;
+      const s = data.items.length ? svgString(clone(data.items), 30).svg : "";
+      card.querySelector(".dgv-body").innerHTML = s || '<div class="dgv-empty">Sơ đồ trống</div>';
+      const svgEl = card.querySelector(".dgv-body svg"); if (svgEl) { svgEl.removeAttribute("width"); svgEl.removeAttribute("height"); }
+      const bar = card.querySelector(".dgv-bar");
+      bar.insertAdjacentHTML("beforeend", (opts.interactive ? '<button type="button" class="dgv-edit">✎ Sửa sơ đồ</button>' : "") + '<button type="button" class="dgv-png" title="Tải PNG">⤓ PNG</button>');
+      bar.querySelector(".dgv-png").onclick = e => { e.stopPropagation(); downloadPng(data.items, title); };
+      if (opts.interactive) {
+        card.classList.add("can");
+        const open = readOnly => openFull({data, readOnly, title, save: (d, base) => opts.save(path, 0, d, base), onClosed: opts.onClosed});
+        card.onclick = () => open(true);
+        bar.querySelector(".dgv-edit").onclick = e => { e.stopPropagation(); open(false); };
+      }
+    }).catch(() => { card.querySelector(".dgv-body").innerHTML = `<div class="dgv-empty">Không tải được sơ đồ <code>${esc(path)}</code></div>`; });
+  });
+}
+/* hộp chọn sơ đồ để chèn: list = [{path, title}]; trả về {path, title} | {fresh: true} | null */
+function pickFile(list) {
+  return new Promise(done => {
+    const ov = document.createElement("div"); ov.className = "dgp-ov";
+    ov.innerHTML = `<div class="dgp" role="dialog" aria-label="Chèn sơ đồ"><div class="dgp-h"><b>Chèn sơ đồ</b><button type="button" class="dgp-x" title="Đóng">✕</button></div>
+      <button type="button" class="dgp-new">＋ Sơ đồ mẫu mới (vẽ ngay trong tài liệu này)</button>
+      <input type="search" class="dgp-q" placeholder="Tìm sơ đồ đã có…"><div class="dgp-list"></div></div>`;
+    document.body.appendChild(ov);
+    const close = r => { ov.remove(); document.removeEventListener("keydown", key); done(r); };
+    const key = e => { if (e.key === "Escape") close(null); };
+    document.addEventListener("keydown", key);
+    ov.onclick = e => { if (e.target === ov) close(null); };
+    ov.querySelector(".dgp-x").onclick = () => close(null);
+    ov.querySelector(".dgp-new").onclick = () => close({fresh: true});
+    const box = ov.querySelector(".dgp-list"), q = ov.querySelector(".dgp-q");
+    const fold = t => String(t).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+    const draw = () => {
+      const k = fold(q.value.trim()), hits = list.filter(f => !k || fold(f.title + " " + f.path).includes(k));
+      box.innerHTML = hits.length ? "" : `<div class="dgp-none">${list.length ? "Không có sơ đồ khớp" : "Chưa có file sơ đồ nào (tạo bằng + Mới → ◇ Sơ đồ)"}</div>`;
+      for (const f of hits) {
+        const b = document.createElement("button"); b.type = "button"; b.className = "dgp-it";
+        b.innerHTML = `◇ <span>${esc(f.title)}</span><small>${esc(f.path)}</small>`;
+        b.onclick = () => close({path: f.path, title: f.title}); box.appendChild(b);
+      }
+    };
+    q.oninput = draw; draw(); setTimeout(() => q.focus(), 30);
   });
 }
 
@@ -1536,6 +1868,10 @@ css.textContent = `
 .dg-zoom button:hover{background:#f1f1f5}.dg-zoom .dg-zl{font-size:12px;min-width:48px}.dg-zoom .ic{width:17px;height:17px}
 .dg-caret{animation:dgBlink 1.05s steps(1) infinite}@keyframes dgBlink{50%{opacity:0}}
 .dg-edit{position:absolute;display:flex;justify-content:center;z-index:3;pointer-events:none}
+.dg-ed{counter-reset:dgn}.dg-ed>div:not(.li-n){counter-reset:dgn}.dg-ed>div.li-n{counter-increment:dgn}
+.dg-ed>div.li-b,.dg-ed>div.li-n{padding-left:1.1em;text-indent:-1.1em}
+.dg-ed>div.li-b::before{content:"•";display:inline-block;min-width:1.1em;text-indent:0;text-align:left;font-style:normal;text-decoration:none}
+.dg-ed>div.li-n::before{content:counter(dgn) ".";display:inline-block;min-width:1.1em;text-indent:0;text-align:left;font-style:normal;text-decoration:none}
 .dg-ed{pointer-events:auto;outline:none;font-family:${FONT};max-width:100%;caret-color:${SEL};overflow-wrap:break-word;word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text}
 .dg-lbl{position:absolute;width:240px;z-index:6;padding:7px 10px;border:2px solid ${SEL};border-radius:8px;font:14px ${FONT};outline:none;background:#fff;color:#1f2330}
 .dg-overlay{position:fixed;inset:0;z-index:3000;background:#fff}
@@ -1546,7 +1882,16 @@ body.dg-lock{overflow:hidden}
 .dgv-body svg{width:100%;height:auto;max-height:560px;display:block}
 .dgv-empty{padding:50px 10px;color:#8a8e9c}
 .dgv-bar{display:flex;align-items:center;gap:8px;padding:6px 10px;border-top:1px solid var(--line,#eee);background:var(--bg,#f7f7f9);font-size:13px;color:var(--muted,#666)}
-.dgv-bar span{flex:1}.dgv-bar button{font-size:13px;padding:3px 10px}
+.dgv-bar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dgp-ov{position:fixed;inset:0;z-index:9000;background:rgba(15,17,25,.45);display:flex;align-items:flex-start;justify-content:center;padding:8vh 12px;color-scheme:light}
+.dgp{width:min(480px,100%);max-height:80vh;display:flex;flex-direction:column;gap:8px;background:#fff;color:#1f2330;border-radius:14px;padding:14px;box-shadow:0 12px 40px rgba(0,0,0,.25);font-family:${FONT}}
+.dgp-h{display:flex;align-items:center}.dgp-h b{flex:1;font-size:16px}.dgp-x{border:0;background:none;font-size:16px;cursor:pointer;color:#555}
+.dgp-new{border:1px dashed #b9a8f0;background:#f6f3ff;color:#5b2bd1;border-radius:10px;padding:10px;font:600 14px ${FONT};cursor:pointer;text-align:left}
+.dgp-q{border:1px solid #d9dbe3;border-radius:10px;padding:9px 10px;font:16px ${FONT};color:#1f2330;background:#fff}
+.dgp-list{overflow:auto;display:flex;flex-direction:column;gap:2px;min-height:60px}
+.dgp-it{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;text-align:left;border:0;background:none;border-radius:8px;padding:8px 10px;cursor:pointer;font:14px ${FONT};color:#1f2330}
+.dgp-it:hover{background:#f1effd}.dgp-it span{font-weight:600}.dgp-it small{flex-basis:100%;color:#8a8e9c;font-size:12px}
+.dgp-none{color:#8a8e9c;padding:14px 10px}.dgv-bar button{font-size:13px;padding:3px 10px}
 @media (max-width:760px){.dg-tools{top:auto;bottom:56px;left:50%;transform:translateX(-50%);flex-direction:row}.dg-tools button{width:44px}.dg-hsep{width:1px;height:auto;margin:6px 3px}
   .dg-b span{display:none}.dg-title{width:40vw}.dg-ctx{max-width:calc(100% - 16px);overflow-x:auto}}
 @media (prefers-color-scheme:dark){.dgv,.dgv-body{background:#fff}}
@@ -1555,5 +1900,5 @@ body.dg-lock{overflow:hidden}
 #wys pre:has(code.language-vmdiagram) code{display:none}`;
 document.head.appendChild(css);
 
-window.VMDiagram = {mount, openFull, decorate, parse, serialize, block, blocks, replaceBlock, setTitle, isFile, titleOf, newFileText, template, svgString, downloadPng, merge3};
+window.VMDiagram = {mount, openFull, decorate, decorateEmbeds, pickFile, embedMarkdown, embedLabel, embedHref, relPath, parse, serialize, block, blocks, replaceBlock, setTitle, isFile, titleOf, newFileText, template, svgString, downloadPng, merge3};
 })();

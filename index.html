@@ -217,7 +217,7 @@ article img{max-width:100%;height:auto;border-radius:6px;border:1px solid var(--
       <button type="button" class="wys-only" data-act="clear" title="Bỏ định dạng đoạn đang chọn">Bỏ định dạng</button>
         <span class="sep"></span>
         <button type="button" data-act="image" title="Chèn ảnh (cũng dán Ctrl+V hoặc kéo thả vào ô soạn thảo). Ảnh được lưu lên GitHub ngay.">🖼 Ảnh</button>
-        <button type="button" id="dgBtn" title="Chèn sơ đồ kiểu Canva (bấm vào sơ đồ khi xem tài liệu để vẽ)">◇ Sơ đồ</button>
+        <button type="button" id="dgBtn" title="Chèn sơ đồ đã có, hoặc sơ đồ mẫu mới">◇ Sơ đồ</button>
         <button type="button" id="vmrefBtn" title="Nhúng bảng / sơ đồ VM Ref (sửa ở đây = sửa trên VM Ref)">▦ VM Ref</button>
         <input type="file" id="imgPick" accept="image/png,image/jpeg,image/gif,image/webp" multiple class="hidden">
       </div>
@@ -382,6 +382,9 @@ function render(el, text, path, interactive) {
     box.disabled = !(interactive && canWrite);
     if (interactive && canWrite) box.addEventListener("change", () => toggleTask(lines[i], box));
   });
+  if (window.VMDiagram) VMDiagram.decorateEmbeds(el, {interactive: interactive && canWrite, resolve: h => resolve(path, h),   // link [◇ Sơ đồ: …](file.md) → hiện sơ đồ đã có
+    load: p => docs[p] ? docs[p].text : null, open: p => go(p),
+    save: (p, k, data, base) => saveDiagram(p, k, data, null, base), onClosed: () => window.rerenderDoc && window.rerenderDoc()});
   el.querySelectorAll("a[href]").forEach(a => {
     const h = a.getAttribute("href");
     if (/^https?:/i.test(h)) { a.target = "_blank"; a.rel = "noopener"; return; }
@@ -818,8 +821,16 @@ src.addEventListener("drop", e => {
 });
 
 /* nhúng bảng / sơ đồ VM Ref (vmref.js): chèn một link, khi xem thành bảng VM Ref sửa trực tiếp; ảnh chụp chỉ lưu trong máy, không lên repo */
-$("#dgBtn").onclick = () => {
+$("#dgBtn").onclick = async () => {
   if (!cur) return;
+  const pick = await VMDiagram.pickFile(Object.values(docs).filter(d => d.path !== cur.path && VMDiagram.isFile(d.text)).map(d => ({path: d.path, title: d.title})));
+  if (!pick) return;
+  if (!pick.fresh) {                                                     // chèn sơ đồ đã có: một dòng link, khi xem hiện chính sơ đồ đó
+    if (VMWys.isWys()) VMWys.insertLink(VMDiagram.embedLabel(pick.title), VMDiagram.embedHref(cur.path, pick.path));
+    else insertBlock(VMDiagram.embedMarkdown(cur.path, pick.path, pick.title));
+    dirty = true; toast("Đã chèn sơ đồ “" + pick.title + "”. Bấm Lưu — khi xem tài liệu sẽ hiện sơ đồ (luôn là bản mới nhất).", false, 6000);
+    return;
+  }
   const blockMd = VMDiagram.block({items: VMDiagram.template("Ý TƯỞNG CHÍNH")});
   if (VMWys.isWys()) VMWys.open(VMWys.text().replace(/\s*$/, "\n\n") + blockMd + "\n", cur.path);
   else insertBlock(blockMd);
