@@ -240,6 +240,26 @@ function simplify(p) {
   for (let i = o.length - 2; i > 0; i--) { const a = o[i - 1], b = o[i], c = o[i + 1]; if (Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) < .01) o.splice(i, 1); }
   return o;
 }
+/* hai hình gần thẳng hàng, hai cạnh nối quay vào nhau: dời điểm gắn dọc theo cạnh cho đường nối thẳng tắp, khỏi gấp khúc vài điểm ảnh
+   (chủ nhà 02/12). Lệch nhiều (chéo nhau) thì giữ đường chữ S / C như cũ. Chỉ dời được trên hình có cạnh thẳng. */
+const FLAT = new Set(["rect", "round", "sticky", "text", "hexagon"]);
+function snapStraight(l, map, A, B, da, db) {
+  if (!l.a.id || !l.b.id || !da || !db || da.x !== -db.x || da.y !== -db.y) return;
+  const ta = map.get(l.a.id), tb = map.get(l.b.id); if (!ta || !tb) return;
+  const hz = da.x !== 0, k = hz ? "y" : "x", along = hz ? "x" : "y";
+  if (Math.sign(B[along] - A[along]) !== (hz ? da.x : da.y)) return;              // hai cạnh không quay vào nhau
+  const span = t => {                                                              // khoảng điểm gắn được dời trên cạnh
+    const c = hz ? t.y + t.h / 2 : t.x + t.w / 2;
+    if (!FLAT.has(t.shp) || (t.shp === "hexagon" && hz)) return [c, c];
+    const lo = hz ? t.y : t.x, len = hz ? t.h : t.w, m = t.shp === "hexagon" ? len * .3 : Math.min(len * .25, 22);
+    return [lo + m, lo + len - m];
+  };
+  const sa = span(ta), sb = span(tb), lo = Math.max(sa[0], sb[0]), hi = Math.min(sa[1], sb[1]);
+  if (lo > hi + .01) return;
+  const tol = Math.max(16, .3 * Math.min(hz ? ta.h : ta.w, hz ? tb.h : tb.w));
+  if (Math.abs(A[k] - B[k]) > tol) return;                                         // lệch nhiều: giữ chữ S
+  const v = clamp((A[k] + B[k]) / 2, lo, hi); A[k] = v; B[k] = v;
+}
 /* đường đi của một đường nối: gấp khúc tự chọn đường như Canva, thẳng, hoặc cong */
 function route(l, map) {
   const A = endPt(l.a, map), B = endPt(l.b, map); if (!A || !B) return null;
@@ -247,6 +267,7 @@ function route(l, map) {
   if (!da && !db) { da = axis({x: B.x - A.x, y: B.y - A.y}); db = {x: -da.x, y: -da.y}; }
   else if (!da) da = axis({x: B.x - A.x, y: B.y - A.y}); else if (!db) db = axis({x: A.x - B.x, y: A.y - B.y});
   const rt = l.rt || "elbow"; let pts, c1, c2;
+  if (rt !== "curve") snapStraight(l, map, A, B, da, db);
   if (rt === "straight") pts = [A, B];
   else if (rt === "curve") {
     const k = Math.max(40, Math.hypot(B.x - A.x, B.y - A.y) * .4);
