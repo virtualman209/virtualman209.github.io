@@ -87,6 +87,7 @@ function wrap(txt, maxW, font) {
              s gạch ngang, c màu, z cỡ). it.txt bị sửa ở nơi khác (không khớp) thì bỏ qua it.rt.
    it.li   = [0 | "b" | "n"] từng đoạn (tách bởi \n): 0 thường, "b" gạch đầu dòng •, "n" đánh số 1. 2. 3. */
 const ST_KEYS = ["b", "i", "u", "s", "c", "z"];
+const FS_LIST = [8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48, 56, 64, 72, 96, 120];
 const baseSt = it => ({b: it.b ? 1 : 0, i: it.it ? 1 : 0, u: 0, s: 0, c: String(it.tc || "#000000").toLowerCase(), z: it.fs || 22});
 const sameSt = (a, b) => ST_KEYS.every(k => a[k] === b[k]);
 function flatOf(it) {                       // → {chars: [{ch, st}], li: [...]} (mỗi ký tự một kiểu đầy đủ)
@@ -807,7 +808,7 @@ function mount(host, opts = {}) {
           if (solid.every(i => i.shp !== "sticky")) h += B("stroke", `<i class="dg-bd" style="border-color:${solid[0].sw > 0 ? solid[0].stroke : "#bbb"};border-style:${solid[0].sw > 0 ? (solid[0].dash ? "dashed" : "solid") : "dotted"}"></i>`, "Viền: màu, độ dày, kiểu nét");
           h += '<span class="dg-csep"></span>';
         }
-        h += B("fs-", "−", "Chữ nhỏ hơn") + `<input class="dg-fs" type="number" min="6" max="200" value="${Math.round(f.fs)}" title="Cỡ chữ">` + B("fs+", "+", "Chữ to hơn");
+        h += B("fs-", "−", "Chữ nhỏ hơn") + `<button type="button" class="dg-fs" data-c="fsl" title="Cỡ chữ (bôi đen một cụm chữ khi đang gõ để chỉ đổi cụm đó)">${Math.round(f.fs)}<i>▾</i></button>` + B("fs+", "+", "Chữ to hơn");
         h += B("tc", `<span class="dg-A" style="border-color:${f.tc}">A</span>`, "Màu chữ");
         const allSt = k => S.every(it => { const F = flatOf(it); return F.chars.length ? F.chars.every(c => c.ch === "\n" || c.st[k]) : 0; });
         const tip = " — bôi đen một cụm chữ khi đang gõ để chỉ đổi cụm đó";
@@ -839,11 +840,6 @@ function mount(host, opts = {}) {
     h += B("lock", svgI(locked ? "unlock" : "lock"), locked ? "Mở khoá" : "Khoá (không kéo / sửa nhầm)", locked ? "on" : "");
     if (!locked) h += B("more", svgI("more"), "Thêm: lớp, sao chép…") + B("del", svgI("trash"), "Xoá (Delete)");
     ctxBar.innerHTML = h;
-    const fsIn = ctxBar.querySelector(".dg-fs");
-    if (fsIn) {
-      fsIn.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") fsIn.blur(); };
-      fsIn.onchange = () => { const v = clamp(Number(fsIn.value) || 22, 6, 200); fmtSize(() => v); };
-    }
   }
   ctxBar.addEventListener("pointerdown", e => e.stopPropagation());
   for (const el of [ctxBar, pop]) el.addEventListener("mousedown", e => { if (editingId && !e.target.closest("input, textarea, select")) e.preventDefault(); });   // đang gõ: bấm nút không làm mất vùng bôi đen
@@ -851,6 +847,12 @@ function mount(host, opts = {}) {
     const b = e.target.closest("[data-c]"); if (!b) return;
     const c = b.dataset.c, L = selList(), S = L.filter(i => i.t === "s");
     const at = () => { const r = b.getBoundingClientRect(), s = stage.getBoundingClientRect(); return {x: r.left - s.left, y: r.bottom - s.top + 6}; };
+    if (c === "fsl") {                       // cỡ chữ: chọn trong danh sách xổ xuống (02/12, trước là ô gõ số — gõ xong Enter làm mất chữ đang bôi đen)
+      let cur = Math.round(S[0].fs);
+      if (editingId && edSel[0] !== edSel[1]) { const F = readFlat(ed, get(editingId)), ch = F.chars.slice(Math.min(...edSel), Math.max(...edSel)).find(x => x.ch !== "\n"); if (ch) cur = Math.round(ch.st.z); }
+      showPop(at(), "Cỡ chữ", FS_LIST.map(v => ({html: `<span>${v}</span>`, on: v === cur, fn: () => fmtSize(() => v)})), "fsl");
+      const on = pop.querySelector(".dg-fsl .on"); if (on) on.scrollIntoView({block: "center"}); return;
+    }
     if (c === "fs-" || c === "fs+") { const d = c === "fs+" ? 1 : -1; return fmtSize(z => z + d * Math.max(1, z * .1)); }
     if (c === "b" || c === "i" || c === "u" || c === "s") return fmtToggle(c);
     if (c === "li") return showPop(at(), "Gạch đầu dòng", [[0, "alL", "Không"], ["b", "ul", "Gạch đầu dòng •"], ["n", "ol", "Đánh số 1. 2. 3."]].map(([v, ic, t]) => ({html: svgI(ic) + `<span>${t}</span>`, fn: () => fmtList(v)})), "list");
@@ -1847,7 +1849,9 @@ css.textContent = `
 .dg-cb.none .dg-sw{background:linear-gradient(135deg,transparent 45%,#e33 46%,#e33 54%,transparent 55%)!important}
 .dg-bd{display:inline-block;width:20px;height:20px;border-radius:4px;border-width:2.5px}
 .dg-A{font-weight:700;border-bottom:4px solid;line-height:1;padding:0 3px 1px;font-size:16px}
-.dg-fs{width:46px;height:30px;border:1px solid #e0e1e8;border-radius:7px;text-align:center;font:inherit;-moz-appearance:textfield}
+.dg-fs{min-width:50px;height:30px;border:1px solid #e0e1e8;border-radius:7px;background:#fff;color:#1f2330;font:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:0 6px}
+.dg-fs i{font-style:normal;font-size:10px;color:#8a8e9c}.dg-fs:hover{background:#f1effd}
+.dg-fsl{display:flex;flex-direction:column;max-height:300px;overflow:auto;min-width:76px}.dg-fsl .dg-po{justify-content:center}
 .dg-fs::-webkit-inner-spin-button{display:none}
 .shi{width:30px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8}.dg-cb .shi{width:26px}
 .dg-tkpop{width:320px}.dg-tkn{font-weight:400;color:#7b7f8e;font-size:12px;margin-left:6px}
