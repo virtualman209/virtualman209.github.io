@@ -157,10 +157,11 @@ function wrapRich(runs, maxW) {             // xuống dòng cho chữ nhiều k
 }
 function richRows(it, maxW) {               // các dòng chữ của hình: [{y, lh, z, segs, w (cả phần thụt), ind, mark}]
   if (!String(it.txt || "")) return {rows: [], h: 0, nat: 0};
-  const rows = []; let y = 0, n = 0, nat = 0;
+  const rows = []; let y = 0, n = 0, nat = 0, zPrev = baseSt(it).z;
   for (const P of parasOf(it)) {
     n = P.li === "n" ? n + 1 : 0;
-    const st0 = P.runs[0] ? P.runs[0].st : baseSt(it), z0 = st0.z;
+    const st0 = P.runs[0] ? P.runs[0].st : {...baseSt(it), z: zPrev}, z0 = st0.z;
+    zPrev = P.runs.length ? Math.max(...P.runs.map(r => r.st.z)) : zPrev;
     let mark = null, ind = 0;
     if (P.li) { const mt = P.li === "b" ? "•" : n + "."; ind = Math.max(z0 * 1.1, measure(mt + " ", stFont({...st0, i: 0}))); mark = {t: mt, st: {...st0, u: 0, s: 0}}; }
     nat = Math.max(nat, ind + P.runs.reduce((a, r) => a + measure(r.t, stFont(r.st)), 0));
@@ -1145,10 +1146,14 @@ function mount(host, opts = {}) {
     if (st.z !== B.z) c += `font-size:${Math.round(st.z / B.z * 1000) / 1000}em;`;
     return c;
   }
-  function fillEd(it) {
-    const B = baseSt(it); let h = "";
-    for (const P of parasOf(it)) h += `<div${P.li ? ` class="${LI_CLS[P.li]}"` : ""}>` +
-      (P.runs.length ? P.runs.map(r => { const c = stCss(r.st, B); return c ? `<span style="${c}">${esc(r.t)}</span>` : esc(r.t); }).join("") : "<br>") + "</div>";
+  function fillEd(it) {                      // mỗi đoạn một <div> mang cỡ chữ lớn nhất của đoạn: khoảng cách dòng khi gõ khớp với lúc vẽ (02/12: cả hình cỡ 14 mà ô gõ vẫn giãn dòng theo cỡ 22 → dòng thưa, tràn khỏi hình)
+    const B = baseSt(it); let h = "", zPrev = B.z;
+    for (const P of parasOf(it)) {
+      const zP = P.runs.length ? Math.max(...P.runs.map(r => r.st.z)) : zPrev, BP = {...B, z: zP}; zPrev = zP;
+      const css = zP !== B.z ? ` style="font-size:${Math.round(zP / B.z * 1000) / 1000}em"` : "";
+      h += `<div${P.li ? ` class="${LI_CLS[P.li]}"` : ""}${css}>` +
+        (P.runs.length ? P.runs.map(r => { const c = stCss(r.st, BP); return c ? `<span style="${c}">${esc(r.t)}</span>` : esc(r.t); }).join("") : "<br>") + "</div>";
+    }
     ed.innerHTML = h;
   }
   const toHex = c => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c || ""); return m ? "#" + [m[1], m[2], m[3]].map(v => (+v).toString(16).padStart(2, "0")).join("") : /^#[0-9a-f]{6}$/i.test(c || "") ? c.toLowerCase() : null; };
